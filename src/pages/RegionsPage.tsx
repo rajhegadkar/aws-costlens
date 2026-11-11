@@ -96,7 +96,14 @@ export const RegionsPage: React.FC<RegionsPageProps> = ({ regions }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-              {regions.map((reg) => (
+              {regions.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-12 text-center text-slate-400 dark:text-slate-500 font-medium">
+                    No active AWS regional usage recorded for this billing period
+                  </td>
+                </tr>
+              ) : (
+                regions.map((reg) => (
                 <tr key={reg.regionCode} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
                   <td className="py-3.5 px-4 font-mono text-xs font-bold text-brand-600 dark:text-brand-400">
                     {reg.regionCode}
@@ -122,15 +129,15 @@ export const RegionsPage: React.FC<RegionsPageProps> = ({ regions }) => {
                     <span
                       className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold ${
                         reg.changePercent > 0
-                          ? 'text-rose-600 bg-rose-50 dark:bg-rose-950/40'
-                          : 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                          ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
+                          : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
                       }`}
                     >
                       {reg.changePercent > 0 ? `+${reg.changePercent}%` : `${reg.changePercent}%`}
                     </span>
                   </td>
                 </tr>
-              ))}
+              )))}
             </tbody>
           </table>
         </div>

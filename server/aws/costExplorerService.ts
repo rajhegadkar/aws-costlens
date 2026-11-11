@@ -6,7 +6,17 @@ import { getCostExplorerClient } from './awsClients.js';
 import { executeSafeReadOnlyOperation } from '../security/awsGuard.js';
 import { globalCache } from '../cache/fileCache.js';
 import { MockDataService } from './mockDataService.js';
+import { DemoLedger, normalizeDemoServiceDetail, normalizeDemoTags } from './demoLedger.js';
 import { checkAwsPermissions } from './permissionChecker.js';
+import { LiveDataUnavailableError } from '../http.js';
+import {
+  fetchRecordTypeSummary,
+  summarizeRecordTypes,
+  fetchOfficialInvoices,
+  toInvoiceDocument,
+  compareWithInvoices,
+  describeInvoicingError
+} from './invoiceService.js';
 import {
   DashboardOverview,
   ServiceCostItem,
@@ -25,7 +35,11 @@ import {
   AuthStatus,
   CostInsight,
   MonthOption,
-  InvoiceReconciliation
+  InvoiceReconciliation,
+  CostExplorerRecordTypeSummary,
+  OfficialInvoiceSummary,
+  OfficialInvoiceDocument,
+  InvoiceComparisonRow
 } from '../../shared/types.js';
 import {
   explainService,
@@ -34,10 +48,41 @@ import {
   getFriendlyRegionName
 } from '../../shared/explanationDictionary.js';
 
+const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+
+/**
+ * v3.2: percent change that behaves with credits (negative values) and new services:
+ * relative to |previous|; 100% for something new; 0% when nothing changed.
+ */
+export function pctChange(current: number, previous: number): number {
+  if (Math.abs(previous) < 0.005) return Math.abs(current) < 0.005 ? 0 : 100;
+  return Number((((current - previous) / Math.abs(previous)) * 100).toFixed(1));
+}
+
 let demoModeOverride: boolean = process.env.DEMO_MODE === 'true';
 
-const HISTORICAL_MONTH_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for closed historical months
-const CURRENT_MONTH_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60 * 60 * 1000; // 1 hour for current MTD
+// v3.2.1: Cost Explorer requests cost $0.01 each and AWS updates its data about three times a day,
+// so the app keeps results longer (Refresh still fetches fresh data on demand)
+// closed months: 7 days, except in the first 5 days of a month when last month's figures still settle
+/** v3.2.1: rounds each value to the cent so that the rounded values add up to the rounded total. */
+export function roundToTotal(values: number[]): number[] {
+  const cents = values.map(v => v * 100);
+  const target = Math.round(cents.reduce((a, b) => a + b, 0));
+  const out = cents.map(c => Math.round(c));
+  let diff = target - out.reduce((a, b) => a + b, 0);
+  const order = cents
+    .map((c, i) => ({ i, err: c - Math.round(c) }))
+    .sort((a, b) => (diff > 0 ? b.err - a.err : a.err - b.err));
+  for (const { i } of order) {
+    if (diff === 0) break;
+    out[i] += Math.sign(diff);
+    diff -= Math.sign(diff);
+  }
+  return out.map(c => c / 100);
+}
+
+const historicalTtl = () => (new Date().getUTCDate() <= 5 ? 24 : 7 * 24) * 60 * 60 * 1000;
+const CURRENT_MONTH_TTL_MS = Number(process.env.CACHE_TTL_MS) || 6 * 60 * 60 * 1000; // current month: 6 hours
 
 export function isDemoModeEnabled(): boolean {
   return demoModeOverride;
@@ -52,10 +97,10 @@ export function getAvailableMonths(): MonthOption[] {
   const months: MonthOption[] = [];
   const now = new Date();
 
-  const curY = now.getFullYear();
-  const curM = now.getMonth();
+  const curY = now.getUTCFullYear();
+  const curM = now.getUTCMonth();
   const curMonthVal = `${curY}-${String(curM + 1).padStart(2, '0')}`;
-  const curMonthName = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const curMonthName = now.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   months.push({
     value: curMonthVal,
     label: `${curMonthName} (Month-to-Date)`,
@@ -91,14 +136,15 @@ export function normalizeMonthParam(monthStr?: string): string | undefined {
 export function getDatePeriods(monthStr?: string) {
   const validMonth = normalizeMonthParam(monthStr);
   const now = new Date();
-  const curY = now.getFullYear();
-  const curM = now.getMonth();
+  // v3.1: AWS bills in UTC; use UTC consistently so the month never flips early in IST (UTC+5:30).
+  const curY = now.getUTCFullYear();
+  const curM = now.getUTCMonth();
   const currentMonthPrefix = `${curY}-${String(curM + 1).padStart(2, '0')}`;
 
   if (!validMonth || validMonth === 'current' || validMonth === currentMonthPrefix) {
     // Current month-to-date
     const currentStart = new Date(Date.UTC(curY, curM, 1)).toISOString().split('T')[0];
-    const currentEnd = new Date(Date.UTC(curY, curM, Math.max(2, now.getDate()))).toISOString().split('T')[0];
+    const currentEnd = new Date(Date.UTC(curY, curM, Math.max(2, now.getUTCDate()))).toISOString().split('T')[0];
 
     const prevMonthDate = new Date(Date.UTC(curY, curM - 1, 1));
     const prevYear = prevMonthDate.getUTCFullYear();
@@ -106,7 +152,7 @@ export function getDatePeriods(monthStr?: string) {
     const prevStart = new Date(Date.UTC(prevYear, prevMonth, 1)).toISOString().split('T')[0];
 
     const lastDayOfPrevMonth = new Date(Date.UTC(prevYear, prevMonth + 1, 0)).getUTCDate();
-    const prevEndDay = Math.min(now.getDate(), lastDayOfPrevMonth);
+    const prevEndDay = Math.min(now.getUTCDate(), lastDayOfPrevMonth);
     const prevEnd = new Date(Date.UTC(prevYear, prevMonth, Math.max(2, prevEndDay))).toISOString().split('T')[0];
 
     return {
@@ -115,7 +161,7 @@ export function getDatePeriods(monthStr?: string) {
       prevStart,
       prevEnd,
       isCurrentMonth: true,
-      billingPeriodName: now.toLocaleString('en-US', { month: 'long', year: 'numeric' })
+      billingPeriodName: now.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
     };
   }
 
@@ -324,14 +370,14 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
 
     if (auth.isDemoMode) {
-      const overview = MockDataService.getDashboardOverview();
+      const overview = DemoLedger.overview(MockDataService.getDashboardOverview());
       overview.authStatus = auth;
       overview.lastUpdated = globalCache.getLastUpdated();
       return overview;
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth, billingPeriodName } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `overview_${validMonth || 'current'}_${auth.accountId}_${auth.region}`;
     const cached = globalCache.get<DashboardOverview>(cacheKey, ttl);
     if (cached) {
@@ -367,8 +413,9 @@ export class CostExplorerService {
       for (const g of currentGroups) {
         const sName = g.Keys?.[0] || 'Unknown';
         const amount = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (amount > 0) {
-          currentTotal += amount;
+        // v3.2: include credits/refunds (negative amounts) so the total equals the net bill
+        currentTotal += amount;
+        if (amount >= 0.005) {
           activeServices.add(sName);
           if (amount > topService.amount && sName !== 'Tax') {
             topService = { name: sName, amount: Number(amount.toFixed(2)), percentage: 0 };
@@ -402,9 +449,9 @@ export class CostExplorerService {
       let projectedTotal = currentTotal;
 
       if (isCurrentMonth) {
-        const daysPassed = Math.max(1, new Date().getDate() - 1);
+        const daysPassed = Math.max(1, new Date().getUTCDate() - 1);
         avgDaily = currentTotal / daysPassed;
-        const daysInMonth = new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth() + 1, 0)).getUTCDate();
+        const daysInMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 0)).getUTCDate();
         projectedTotal = avgDaily * daysInMonth;
       } else {
         const [y, m] = currentStart.split('-').map(Number);
@@ -421,7 +468,7 @@ export class CostExplorerService {
         title: `${billingPeriodName} Total: $${currentTotal.toFixed(2)}`,
         message: isCurrentMonth
           ? `Current run-rate for ${billingPeriodName} is $${currentTotal.toFixed(2)}, pacing towards $${projectedTotal.toFixed(2)} month-end.`
-          : `Final invoiced billing for ${billingPeriodName} was $${currentTotal.toFixed(2)} (${spendChange >= 0 ? '+' : ''}${spendChange.toFixed(1)}% vs previous period).`,
+          : `AWS Cost Explorer total for ${billingPeriodName} was $${currentTotal.toFixed(2)} (${spendChange >= 0 ? '+' : ''}${spendChange.toFixed(1)}% vs the previous month). See Bill & Reconciliation for the official invoice.`,
         amountChange: Number((currentTotal - prevTotal).toFixed(2))
       });
 
@@ -453,6 +500,8 @@ export class CostExplorerService {
         currency: 'USD',
         lastUpdated: globalCache.getLastUpdated(),
         isDemoMode: false,
+        isCurrentMonth,
+        periodName: billingPeriodName,
         authStatus: auth,
         insights
       };
@@ -465,9 +514,7 @@ export class CostExplorerService {
       if (stale) {
         return sanitizeOverviewNumbers(stale, auth);
       }
-      const fallback = MockDataService.getDashboardOverview();
-      fallback.authStatus = auth;
-      return fallback;
+      throw new LiveDataUnavailableError('the cost overview');
     }
   }
 
@@ -479,7 +526,7 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `services_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<ServiceCostItem[]>(cacheKey, ttl);
     if (cached) {
@@ -513,22 +560,24 @@ export class CostExplorerService {
       for (const g of currentGroups) {
         const name = g.Keys?.[0] || 'Unknown';
         const current = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (current > 0) {
+        // v3.2: keep negative (credit) rows so services sum to the net bill
+        if (Math.abs(current) >= 0.005) {
           total += current;
           const prev = prevMap.get(name) || 0;
           rawList.push({ name, current, prev });
         }
       }
 
-      const items: ServiceCostItem[] = rawList.map(s => {
+      const roundedCurrent = roundToTotal(rawList.map(s => s.current));
+      const items: ServiceCostItem[] = rawList.map((s, idx) => {
         const changeAmount = s.current - s.prev;
-        const changePercent = s.prev > 0 ? Number(((changeAmount / s.prev) * 100).toFixed(1)) : 100;
+        const changePercent = pctChange(s.current, s.prev);
         const percentOfTotal = total > 0 ? Number(((s.current / total) * 100).toFixed(1)) : 0;
         const exp = explainService(s.name);
 
         return {
           serviceName: s.name,
-          currentMonth: Number(s.current.toFixed(2)),
+          currentMonth: roundedCurrent[idx],
           previousMonth: Number(s.prev.toFixed(2)),
           changeAmount: Number(changeAmount.toFixed(2)),
           changePercent,
@@ -546,7 +595,7 @@ export class CostExplorerService {
       if (stale) {
         return enrichServiceItems(stale);
       }
-      return enrichServiceItems(MockDataService.getServices());
+      throw new LiveDataUnavailableError('services');
     }
   }
 
@@ -554,12 +603,13 @@ export class CostExplorerService {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getServiceDetail(serviceName);
+      const svc = DemoLedger.services().find(s => s.serviceName.toLowerCase() === serviceName.toLowerCase());
+      return normalizeDemoServiceDetail(MockDataService.getServiceDetail(serviceName), svc);
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
-    const safeKeyName = serviceName.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const safeKeyName = encodeURIComponent(serviceName);
     const cacheKey = `service_detail_${safeKeyName}_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<ServiceDetailBreakdown>(cacheKey, ttl);
     if (cached) return cached;
@@ -598,7 +648,7 @@ export class CostExplorerService {
         const ut = g.Keys?.[0] || 'Unknown';
         const op = g.Keys?.[1] || 'Standard Operation';
         const cost = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (cost > 0) {
+        if (Math.abs(cost) >= 0.005) {
           total += cost;
           usageMap.set(ut, (usageMap.get(ut) || 0) + cost);
           opMap.set(op, (opMap.get(op) || 0) + cost);
@@ -611,7 +661,7 @@ export class CostExplorerService {
 
       const rawUsage = Array.from(usageMap.entries())
         .map(([usageType, cost]) => ({ usageType, cost }))
-        .sort((a, b) => b.cost - a.cost);
+        .sort((a, b) => Math.abs(b.cost) - Math.abs(a.cost));
 
       const usageTypes = rawUsage.slice(0, 12).map(u => {
         const exp = explainUsageType(u.usageType);
@@ -625,7 +675,7 @@ export class CostExplorerService {
 
       const rawOps = Array.from(opMap.entries())
         .map(([operation, cost]) => ({ operation, cost }))
-        .sort((a, b) => b.cost - a.cost);
+        .sort((a, b) => Math.abs(b.cost) - Math.abs(a.cost));
 
       const operations = rawOps.length > 0
         ? rawOps.slice(0, 10).map(o => ({
@@ -647,7 +697,7 @@ export class CostExplorerService {
       for (const g of regionGroups) {
         const reg = g.Keys?.[0] || 'global';
         const cost = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (cost > 0) {
+        if (Math.abs(cost) >= 0.005) {
           rawRegions.push({
             region: reg,
             regionName: getFriendlyRegionName(reg),
@@ -659,7 +709,7 @@ export class CostExplorerService {
       rawRegions.sort((a, b) => b.cost - a.cost);
 
       const exp = explainService(serviceName);
-      const previousMonthCost = matchedService ? matchedService.previousMonth : Number((total * 0.9).toFixed(2));
+      const previousMonthCost = matchedService ? matchedService.previousMonth : 0;
       const changePercent = matchedService
         ? matchedService.changePercent
         : previousMonthCost > 0
@@ -703,8 +753,8 @@ export class CostExplorerService {
         operations,
         regions: rawRegions.length > 0 ? rawRegions : [
           {
-            region: auth.region || 'ap-south-1',
-            regionName: getFriendlyRegionName(auth.region || 'ap-south-1'),
+            region: 'not-reported',
+            regionName: 'Region not reported by AWS',
             cost: Number(total.toFixed(2)),
             percent: 100
           }
@@ -762,14 +812,14 @@ export class CostExplorerService {
           ]
         };
       }
-      return MockDataService.getServiceDetail(serviceName);
+      throw new LiveDataUnavailableError('this service');
     }
   }
 
   public static async getCostTimeline(period: 'daily' | 'weekly' | 'monthly' = 'daily'): Promise<CostTimelinePoint[]> {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getCostTimeline(period);
+      return DemoLedger.timeline(period);
     }
 
     const cacheKey = `timeline_${period}_${auth.accountId}`;
@@ -783,7 +833,7 @@ export class CostExplorerService {
       let granularity: 'DAILY' | 'MONTHLY';
 
       if (period === 'monthly') {
-        const sixMonthsAgo = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 5, 1));
+        const sixMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
         startStr = sixMonthsAgo.toISOString().split('T')[0];
         granularity = 'MONTHLY';
       } else if (period === 'weekly') {
@@ -814,7 +864,7 @@ export class CostExplorerService {
           for (const g of item.Groups) {
             const sName = g.Keys?.[0] || 'Unknown';
             const amt = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-            if (amt > 0) {
+            if (Math.abs(amt) >= 0.005) {
               total += amt;
               services[sName] = Number(amt.toFixed(2));
             }
@@ -881,7 +931,7 @@ export class CostExplorerService {
         }
       }
 
-      return MockDataService.getCostTimeline(period);
+      throw new LiveDataUnavailableError('the cost timeline');
     }
   }
 
@@ -889,11 +939,11 @@ export class CostExplorerService {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getRegions();
+      return DemoLedger.regions();
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `regions_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<RegionCostItem[]>(cacheKey, ttl);
     if (cached) return cached;
@@ -931,7 +981,7 @@ export class CostExplorerService {
         const code = g.Keys?.[0] || 'Unknown';
         const svc = g.Keys?.[1] || 'Unknown';
         const cost = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (cost > 0) {
+        if (Math.abs(cost) >= 0.005) {
           total += cost;
           currentRegionTotals.set(code, (currentRegionTotals.get(code) || 0) + cost);
           if (!regionServiceCounts.has(code)) {
@@ -941,7 +991,8 @@ export class CostExplorerService {
         }
       }
 
-      const items: RegionCostItem[] = Array.from(currentRegionTotals.entries()).map(([code, cost]) => {
+      const roundedRegions = roundToTotal(Array.from(currentRegionTotals.values()));
+      const items: RegionCostItem[] = Array.from(currentRegionTotals.entries()).map(([code, cost], ridx) => {
         const prev = prevMap.get(code) || 0;
         const info = AWS_REGIONS_DIRECTORY[code.toLowerCase()] || {
           name: code === 'NoRegion' ? 'Global / Non-Regional (Tax, Route53)' : code,
@@ -950,13 +1001,13 @@ export class CostExplorerService {
         };
         const percentOfTotal = total > 0 ? Number(((cost / total) * 100).toFixed(1)) : 0;
         const changeAmount = cost - prev;
-        const changePercent = prev > 0 ? Number(((changeAmount / prev) * 100).toFixed(1)) : 100;
+        const changePercent = pctChange(cost, prev);
         const activeServices = regionServiceCounts.get(code)?.size || 1;
 
         return {
           regionCode: code,
           regionName: info.name,
-          cost: Number(cost.toFixed(2)),
+          cost: roundedRegions[ridx],
           previousCost: Number(prev.toFixed(2)),
           percentOfTotal,
           changePercent,
@@ -970,64 +1021,97 @@ export class CostExplorerService {
     } catch {
       const stale = globalCache.getStale<RegionCostItem[]>(cacheKey);
       if (stale) return stale;
-      return MockDataService.getRegions();
+      throw new LiveDataUnavailableError('regions');
     }
   }
 
   public static async getInvoiceReconciliation(month?: string): Promise<InvoiceReconciliation> {
     const validMonth = normalizeMonthParam(month);
     const { currentStart, currentEnd, isCurrentMonth, billingPeriodName } = getDatePeriods(validMonth);
+    const auth = await this.getAuthStatus();
     const services = await this.getServices(validMonth);
 
-    let subtotalUsage = 0;
-    let taxAmount = 0;
-    let creditsRefundsAmount = 0;
-
-    const lineItems: any[] = [];
-    for (const s of services) {
-      if (s.serviceName.toLowerCase() === 'tax') {
-        taxAmount += s.currentMonth;
-        lineItems.push({
-          serviceName: 'Tax & Governmental Surcharges',
-          amount: s.currentMonth,
-          percentage: 0,
-          isTax: true
-        });
-      } else if (s.currentMonth < 0) {
-        creditsRefundsAmount += Math.abs(s.currentMonth);
-        lineItems.push({
-          serviceName: s.serviceName,
-          amount: s.currentMonth,
-          percentage: 0,
-          isCredit: true
-        });
-      } else {
-        subtotalUsage += s.currentMonth;
-        lineItems.push({
-          serviceName: s.serviceName,
-          amount: s.currentMonth,
-          percentage: 0
-        });
+    // 1. Cost Explorer split by record type (Usage / Tax / Credit / Refund / Discount ...)
+    let ce: CostExplorerRecordTypeSummary;
+    if (auth.isDemoMode) {
+      ce = summarizeRecordTypes(
+        services.map(s => ({
+          recordType: s.serviceName.toLowerCase() === 'tax' ? 'Tax' : s.currentMonth < 0 ? 'Credit' : 'Usage',
+          amount: s.currentMonth
+        }))
+      );
+    } else {
+      const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+      try {
+        ce = await fetchRecordTypeSummary(currentStart, currentEnd, String(auth.accountId), ttl);
+      } catch {
+        throw new LiveDataUnavailableError('the bill breakdown');
       }
     }
 
-    const totalInvoiceAmount = subtotalUsage + taxAmount - creditsRefundsAmount;
-
-    for (const item of lineItems) {
-      item.percentage = totalInvoiceAmount > 0 ? Number(((item.amount / totalInvoiceAmount) * 100).toFixed(1)) : 0;
+    // 2. Official AWS invoice(s) for the billing period
+    let official: OfficialInvoiceSummary;
+    let comparison: InvoiceComparisonRow[] = [];
+    if (auth.isDemoMode) {
+      official = {
+        status: 'demo',
+        message: 'Demo mode: connect an AWS account to compare against your real AWS invoice.',
+        invoices: []
+      };
+    } else if (isCurrentMonth) {
+      official = {
+        status: 'not-issued',
+        message: `${billingPeriodName} is still open. AWS issues the invoice after the month closes (usually within the first few days of the next month); the figures below are Cost Explorer estimates.`,
+        invoices: []
+      };
+    } else {
+      const [y, m] = currentStart.split('-').map(Number);
+      const cacheKey = `official_invoices_${auth.accountId}_${y}_${m}`;
+      try {
+        let docs = globalCache.get<OfficialInvoiceDocument[]>(cacheKey, historicalTtl());
+        if (!docs) {
+          const raw = await fetchOfficialInvoices(String(auth.accountId), y, m);
+          docs = raw.map(toInvoiceDocument).filter((d): d is OfficialInvoiceDocument => d !== null);
+          if (docs.length > 0) globalCache.set(cacheKey, docs);
+        }
+        const result = compareWithInvoices(ce, docs);
+        official = result.official;
+        comparison = result.comparison;
+        if (official.status === 'not-found') {
+          const daysSinceClose = (Date.now() - Date.parse(currentEnd)) / 86_400_000;
+          official.message =
+            daysSinceClose < 6
+              ? `AWS has not issued the ${billingPeriodName} invoice yet (it usually arrives within the first few days of the month). Figures below are Cost Explorer totals.`
+              : `No invoice was returned for account ${auth.accountId}. Invoices are issued to the payer (management) account; connect with that account's credentials to compare.`;
+        }
+      } catch (err: any) {
+        official = { status: 'unavailable', message: describeInvoicingError(err), invoices: [] };
+      }
     }
+
+    // 3. Line items: every service, net of its credits (sums exactly to the Cost Explorer net total)
+    const lineItems = services.map(s => ({
+      serviceName: s.serviceName.toLowerCase() === 'tax' ? 'Tax' : s.serviceName,
+      amount: s.currentMonth,
+      percentage: ce.netTotal !== 0 ? Number(((s.currentMonth / ce.netTotal) * 100).toFixed(1)) : 0,
+      ...(s.serviceName.toLowerCase() === 'tax' ? { isTax: true } : {}),
+      ...(s.currentMonth < 0 ? { isCredit: true } : {})
+    }));
 
     return {
       billingPeriod: billingPeriodName,
       startDate: currentStart,
       endDate: currentEnd,
       currency: 'USD',
-      subtotalUsage: Number(subtotalUsage.toFixed(2)),
-      taxAmount: Number(taxAmount.toFixed(2)),
-      creditsRefundsAmount: Number(creditsRefundsAmount.toFixed(2)),
-      totalInvoiceAmount: Number(totalInvoiceAmount.toFixed(2)),
+      subtotalUsage: ce.charges,
+      taxAmount: ce.tax,
+      creditsRefundsAmount: round2(Math.abs(ce.credits + ce.refunds + ce.discounts)),
+      totalInvoiceAmount: ce.netTotal,
       isCurrentMonthEstimate: isCurrentMonth,
-      lineItems
+      lineItems,
+      costExplorer: ce,
+      officialInvoice: official,
+      comparison
     };
   }
 
@@ -1035,11 +1119,11 @@ export class CostExplorerService {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getDailySummary();
+      return DemoLedger.dailySummary();
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `daily_summary_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<DailyCostSummary>(cacheKey, ttl);
     if (cached) return cached;
@@ -1050,9 +1134,11 @@ export class CostExplorerService {
       let queryEnd = currentEnd;
 
       if (isCurrentMonth) {
-        const thirtyDaysAgo = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - 30));
+        // v3.2: last 30 completed days + today's partial figure (End is exclusive, so use tomorrow)
+        const thirtyDaysAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 30));
+        const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
         queryStart = thirtyDaysAgo.toISOString().split('T')[0];
-        queryEnd = now.toISOString().split('T')[0];
+        queryEnd = tomorrow.toISOString().split('T')[0];
       }
 
       const resultsByTime = await fetchAllCostResultsByTime({
@@ -1078,6 +1164,7 @@ export class CostExplorerService {
       let highestDay = { date: 'N/A', amount: 0 };
       let lowestDay = { date: 'N/A', amount: Number.MAX_VALUE };
       let totalSum = 0;
+      const rawDayTotals: number[] = [];
 
       for (const item of resultsByTime) {
         const dateStr = item.TimePeriod?.Start || 'Unknown';
@@ -1088,20 +1175,22 @@ export class CostExplorerService {
           for (const g of item.Groups) {
             const sName = g.Keys?.[0] || 'Unknown';
             const amt = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-            if (amt > 0) {
+            if (Math.abs(amt) >= 0.005) {
               dayTotal += amt;
               sMap[sName] = Number(amt.toFixed(2));
             }
           }
         }
 
+        rawDayTotals.push(dayTotal);
         dayTotal = Number(dayTotal.toFixed(2));
         totalSum += dayTotal;
 
-        if (dayTotal > highestDay.amount) {
+        const isPartialToday = dateStr === todayStr;
+        if (!isPartialToday && dayTotal > highestDay.amount) {
           highestDay = { date: dateStr, amount: dayTotal };
         }
-        if (dayTotal < lowestDay.amount && dayTotal > 0) {
+        if (!isPartialToday && dayTotal < lowestDay.amount && dayTotal > 0) {
           lowestDay = { date: dateStr, amount: dayTotal };
         }
 
@@ -1118,23 +1207,29 @@ export class CostExplorerService {
         });
       }
 
+      // v3.2.1: daily figures add up to the period total to the cent
+      const roundedDays = roundToTotal(rawDayTotals);
+      dailyPoints.forEach((p, i) => (p.amount = roundedDays[i] ?? p.amount));
+
       if (lowestDay.amount === Number.MAX_VALUE) {
         lowestDay = { date: dailyPoints[0]?.date || 'N/A', amount: 0 };
       }
 
-      const pointCount = dailyPoints.length;
-      const thirtyDayAverage = pointCount > 0 ? Number((totalSum / pointCount).toFixed(2)) : 0;
+      // Averages use completed days only (today's figure is still accumulating)
+      const completedPoints = dailyPoints.filter(p => !p.isToday);
+      const completedSum = completedPoints.reduce((acc, p) => acc + p.amount, 0);
+      const thirtyDayAverage = completedPoints.length > 0 ? Number((completedSum / completedPoints.length).toFixed(2)) : 0;
 
-      const last7Points = dailyPoints.slice(-7);
+      const last7Points = completedPoints.slice(-7);
       const sevenDaySum = last7Points.reduce((acc, p) => acc + p.amount, 0);
       const sevenDayAverage = last7Points.length > 0 ? Number((sevenDaySum / last7Points.length).toFixed(2)) : 0;
 
-      const lastPoint = dailyPoints[dailyPoints.length - 1];
-      const secondLastPoint = dailyPoints.length > 1 ? dailyPoints[dailyPoints.length - 2] : lastPoint;
+      const todayPoint = dailyPoints.find(p => p.isToday);
+      const yesterdayPoint = dailyPoints.find(p => p.isYesterday);
 
       const summary: DailyCostSummary = {
-        todayCost: lastPoint?.amount || 0,
-        yesterdayCost: secondLastPoint?.amount || 0,
+        todayCost: todayPoint?.amount || 0,
+        yesterdayCost: yesterdayPoint?.amount || 0,
         sevenDayAverage,
         thirtyDayAverage,
         highestDay,
@@ -1148,7 +1243,7 @@ export class CostExplorerService {
       console.warn('[COST EXPLORER] getDailySummary live error, checking stale cache:', err.message);
       const stale = globalCache.getStale<DailyCostSummary>(cacheKey);
       if (stale) return stale;
-      return MockDataService.getDailySummary();
+      throw new LiveDataUnavailableError('daily costs');
     }
   }
 
@@ -1216,7 +1311,7 @@ export class CostExplorerService {
 
       return anomalies;
     } catch {
-      return MockDataService.getAnomalies();
+      throw new LiveDataUnavailableError('anomalies');
     }
   }
 
@@ -1268,7 +1363,7 @@ export class CostExplorerService {
 
       return savings;
     } catch {
-      return MockDataService.getSavings();
+      throw new LiveDataUnavailableError('savings');
     }
   }
 
@@ -1276,11 +1371,11 @@ export class CostExplorerService {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getAccounts();
+      return DemoLedger.accounts();
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `accounts_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<AccountSpendingItem[]>(cacheKey, ttl);
     if (cached) return cached;
@@ -1315,7 +1410,7 @@ export class CostExplorerService {
       for (const g of currentAccts) {
         const id = g.Keys?.[0] || 'Unknown';
         const current = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-        if (current > 0) {
+        if (Math.abs(current) >= 0.005) {
           total += current;
           rawList.push({ id, current, prev: prevMap.get(id) || 0 });
         }
@@ -1327,7 +1422,7 @@ export class CostExplorerService {
         const changePercent = prevSpend > 0 ? Number((((curSpend - prevSpend) / prevSpend) * 100).toFixed(1)) : 0;
         const singleAccount = [
           {
-            accountId: auth.accountId || '049962352885',
+            accountId: auth.accountId || 'unknown',
             accountName: 'Primary AWS Account',
             cost: Number(curSpend.toFixed(2)),
             previousCost: Number(prevSpend.toFixed(2)),
@@ -1340,9 +1435,16 @@ export class CostExplorerService {
         return singleAccount;
       }
 
+      // v3.2.1: each account's own top services (previously every account showed the overall top 3)
+      const matrix = await this.getAccountServiceMatrix(validMonth).catch(() => [] as { accountId: string; service: string; amount: number }[]);
+      const topFor = (id: string) => {
+        const own = matrix.filter(r => r.accountId === id && r.service !== 'Tax').sort((x, y) => y.amount - x.amount);
+        return own.length ? own.slice(0, 3).map(r => ({ name: r.service, cost: Number(r.amount.toFixed(2)) })) : topServices;
+      };
+
       const items = rawList.map(a => {
         const changeAmount = a.current - a.prev;
-        const changePercent = a.prev > 0 ? Number(((changeAmount / a.prev) * 100).toFixed(1)) : 0;
+        const changePercent = pctChange(a.current, a.prev);
         const percentOfTotal = total > 0 ? Number(((a.current / total) * 100).toFixed(1)) : 100;
         const isCurrentAuth = a.id === auth.accountId;
 
@@ -1353,7 +1455,7 @@ export class CostExplorerService {
           previousCost: Number(a.prev.toFixed(2)),
           percentOfTotal,
           changePercent,
-          topServices
+          topServices: topFor(a.id)
         };
       }).sort((a, b) => b.cost - a.cost);
 
@@ -1370,8 +1472,8 @@ export class CostExplorerService {
         const changePercent = prevSpend > 0 ? Number((((curSpend - prevSpend) / prevSpend) * 100).toFixed(1)) : 0;
         return [
           {
-            accountId: auth.accountId || '049962352885',
-            accountName: `Primary Account (${auth.accountId || '049962352885'})`,
+            accountId: auth.accountId || 'unknown',
+            accountName: `Primary Account (${auth.accountId || 'unknown'})`,
             cost: Number(curSpend.toFixed(2)),
             previousCost: Number(prevSpend.toFixed(2)),
             percentOfTotal: 100,
@@ -1380,19 +1482,262 @@ export class CostExplorerService {
           }
         ];
       }
-      return MockDataService.getAccounts();
+      throw new LiveDataUnavailableError('accounts');
     }
   }
 
-  public static async getTags(month?: string): Promise<{ tags: TagSpendingItem[]; tagsAvailable: boolean; explanation: string }> {
+  /**
+   * v3.2.1: exact cost per (linked account, service) for a month, tax included as service "Tax".
+   * Used for per-account tax rates, account-aware allocation and each account's top services.
+   */
+  public static async getAccountServiceMatrix(month?: string): Promise<{ accountId: string; service: string; amount: number }[]> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode) return [];
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const cacheKey = `acctsvc_${validMonth || 'current'}_${auth.accountId}`;
+    const cached = globalCache.get<{ accountId: string; service: string; amount: number }[]>(cacheKey, ttl);
+    if (cached) return cached;
+    const groups = await fetchAllCostGroups({
+      TimePeriod: { Start: currentStart, End: currentEnd },
+      Granularity: 'MONTHLY',
+      Metrics: ['UnblendedCost'],
+      GroupBy: [
+        { Type: 'DIMENSION', Key: 'LINKED_ACCOUNT' },
+        { Type: 'DIMENSION', Key: 'SERVICE' }
+      ]
+    });
+    const m = new Map<string, { accountId: string; service: string; amount: number }>();
+    for (const g of groups) {
+      const accountId = String(g.Keys?.[0] || 'Unknown');
+      const service = String(g.Keys?.[1] || 'Unknown');
+      const k = `${accountId}||${service}`;
+      const e = m.get(k) || { accountId, service, amount: 0 };
+      e.amount += parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+      m.set(k, e);
+    }
+    const rows = Array.from(m.values()).filter(r => Math.abs(r.amount) >= 0.005);
+    globalCache.set(cacheKey, rows);
+    return rows;
+  }
+
+  /**
+   * v3.2.1: credits, refunds and discounts per (linked account, service). Resource costs are worked
+   * out on usage, and these are then applied to the resources of that account and service.
+   */
+  public static async getAccountServiceCreditMatrix(month?: string): Promise<{ accountId: string; service: string; amount: number }[]> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode) return [];
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const cacheKey = `acctcredit_${validMonth || 'current'}_${auth.accountId}`;
+    const cached = globalCache.get<{ accountId: string; service: string; amount: number }[]>(cacheKey, ttl);
+    if (cached) return cached;
+    const groups = await fetchAllCostGroups({
+      TimePeriod: { Start: currentStart, End: currentEnd },
+      Granularity: 'MONTHLY',
+      Metrics: ['UnblendedCost'],
+      Filter: {
+        Dimensions: {
+          Key: 'RECORD_TYPE',
+          Values: ['Credit', 'Refund', 'BundledDiscount', 'Bundled Discount', 'EdpDiscount', 'PrivateRateDiscount', 'DistributorDiscount', 'Discount']
+        }
+      },
+      GroupBy: [
+        { Type: 'DIMENSION', Key: 'LINKED_ACCOUNT' },
+        { Type: 'DIMENSION', Key: 'SERVICE' }
+      ]
+    });
+    const m = new Map<string, { accountId: string; service: string; amount: number }>();
+    for (const g of groups) {
+      const accountId = String(g.Keys?.[0] || 'Unknown');
+      const service = String(g.Keys?.[1] || 'Unknown');
+      const k = `${accountId}||${service}`;
+      const e = m.get(k) || { accountId, service, amount: 0 };
+      e.amount += parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+      m.set(k, e);
+    }
+    const rows = Array.from(m.values()).filter(r => Math.abs(r.amount) >= 0.005);
+    globalCache.set(cacheKey, rows);
+    return rows;
+  }
+
+  /**
+   * v3.2.1: cost per (service, usage type) for a month - used to split every line into compute,
+   * storage and networking by what AWS actually billed (e.g. data transfer inside S3 or EC2).
+   */
+  public static async getServiceUsageTypeMatrix(month?: string): Promise<{ service: string; usageType: string; amount: number; quantity: number }[]> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode) return [];
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const cacheKey = `svcusage_${validMonth || 'current'}_${auth.accountId}`;
+    const cached = globalCache.get<{ service: string; usageType: string; amount: number; quantity: number }[]>(cacheKey, ttl);
+    if (cached) return cached;
+    const groups = await fetchAllCostGroups({
+      TimePeriod: { Start: currentStart, End: currentEnd },
+      Granularity: 'MONTHLY',
+      Metrics: ['UnblendedCost', 'UsageQuantity'],
+      GroupBy: [
+        { Type: 'DIMENSION', Key: 'SERVICE' },
+        { Type: 'DIMENSION', Key: 'USAGE_TYPE' }
+      ]
+    });
+    const m = new Map<string, { service: string; usageType: string; amount: number; quantity: number }>();
+    for (const g of groups) {
+      const service = String(g.Keys?.[0] || 'Unknown');
+      const usageType = String(g.Keys?.[1] || 'Unknown');
+      const k = `${service}||${usageType}`;
+      const e = m.get(k) || { service, usageType, amount: 0, quantity: 0 };
+      e.amount += parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+      e.quantity += parseFloat(g.Metrics?.UsageQuantity?.Amount || '0');
+      m.set(k, e);
+    }
+    const rows = Array.from(m.values()).filter(r => Math.abs(r.amount) >= 0.005 || r.quantity > 0);
+    globalCache.set(cacheKey, rows);
+    return rows;
+  }
+
+  /**
+   * v3.2.1: effective on-demand price per instance-hour, by "<REGIONPREFIX>:<instance type>", from
+   * what AWS actually billed (cost / hours of BoxUsage). Replaces the old hard-coded US price list.
+   */
+  public static async getEffectiveHourlyRates(month?: string): Promise<Record<string, number>> {
+    const rows = await this.getServiceUsageTypeMatrix(month).catch(() => []);
+    const out: Record<string, { c: number; q: number }> = {};
+    for (const r of rows) {
+      const m = r.usageType.match(/^(?:([A-Z0-9]+)-)?BoxUsage:([a-z0-9.]+)$/i);
+      if (!m || !(r.quantity > 0) || r.amount <= 0) continue;
+      const key = `${(m[1] || 'USE1').toUpperCase()}:${m[2].toLowerCase()}`;
+      const e = (out[key] = out[key] || { c: 0, q: 0 });
+      e.c += r.amount;
+      e.q += r.quantity;
+    }
+    return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, Math.round((v.c / v.q) * 10000) / 10000]));
+  }
+
+  /**
+   * v3.2.1: cost per (linked account, usage type) for one service, e.g. which account ran the
+   * t4g.xlarge hours. Used to put usage with no listed resource on the right account.
+   */
+  public static async getServiceUsageAccountMatrix(
+    service: string,
+    month?: string
+  ): Promise<{ accountId: string; usageType: string; amount: number }[]> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode) return [];
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const cacheKey = `acctusage_${encodeURIComponent(service)}_${validMonth || 'current'}_${auth.accountId}`;
+    const cached = globalCache.get<{ accountId: string; usageType: string; amount: number }[]>(cacheKey, ttl);
+    if (cached) return cached;
+    const groups = await fetchAllCostGroups({
+      TimePeriod: { Start: currentStart, End: currentEnd },
+      Granularity: 'MONTHLY',
+      Metrics: ['UnblendedCost'],
+      Filter: { Dimensions: { Key: 'SERVICE', Values: [service] } },
+      GroupBy: [
+        { Type: 'DIMENSION', Key: 'LINKED_ACCOUNT' },
+        { Type: 'DIMENSION', Key: 'USAGE_TYPE' }
+      ]
+    });
+    const m = new Map<string, { accountId: string; usageType: string; amount: number }>();
+    for (const g of groups) {
+      const accountId = String(g.Keys?.[0] || 'Unknown');
+      const usageType = String(g.Keys?.[1] || 'Unknown');
+      const k = `${accountId}||${usageType}`;
+      const e = m.get(k) || { accountId, usageType, amount: 0 };
+      e.amount += parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+      m.set(k, e);
+    }
+    const rows = Array.from(m.values()).filter(r => Math.abs(r.amount) >= 0.005);
+    globalCache.set(cacheKey, rows);
+    return rows;
+  }
+
+  /**
+   * v3.2: exact cost per (tag value, service) for one cost allocation tag key.
+   * Returns null when tags are not activated or the key has no data. Untagged spend has tagValue ''.
+   */
+  public static async getTagServiceMatrix(
+    candidateKeys: string[],
+    month?: string
+  ): Promise<{ tagKey: string; rows: { tagValue: string; service: string; amount: number }[] } | null> {
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode || candidateKeys.length === 0) return null;
+    const available = await this.getActiveTagKeys(month);
+    const lowerAvail = new Map(available.map(k => [k.toLowerCase(), k]));
+    const tagKey = candidateKeys.map(k => lowerAvail.get(k.toLowerCase())).find(Boolean);
+    if (!tagKey) return null;
+    return this.getTagServiceMatrixForKey(tagKey, month);
+  }
+
+  /** v3.2.1: cost allocation tag keys that have data in the month (one cached Cost Explorer call). */
+  public static async getActiveTagKeys(month?: string): Promise<string[]> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    if (auth.isDemoMode) return [];
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const keysKey = `tagkeys_${validMonth || 'current'}_${auth.accountId}`;
+    let available = globalCache.get<string[]>(keysKey, ttl);
+    if (!available) {
+      const ceClient = getCostExplorerClient();
+      const res = await executeSafeReadOnlyOperation('GetTags', () =>
+        ceClient.send(new GetTagsCommand({ TimePeriod: { Start: currentStart, End: currentEnd } }))
+      );
+      available = (res.Tags || []).filter(Boolean) as string[];
+      globalCache.set(keysKey, available);
+    }
+    return available;
+  }
+
+  /** Exact cost per (tag value, service) for one tag key. Untagged spend has tagValue ''. */
+  public static async getTagServiceMatrixForKey(
+    tagKey: string,
+    month?: string
+  ): Promise<{ tagKey: string; rows: { tagValue: string; service: string; amount: number }[] }> {
+    const validMonth = normalizeMonthParam(month);
+    const auth = await this.getAuthStatus();
+    const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const cacheKey = `tagmatrix_${tagKey}_${validMonth || 'current'}_${auth.accountId}`;
+    const cached = globalCache.get<{ tagKey: string; rows: { tagValue: string; service: string; amount: number }[] }>(cacheKey, ttl);
+    if (cached) return cached;
+    const groups = await fetchAllCostGroups({
+      TimePeriod: { Start: currentStart, End: currentEnd },
+      Granularity: 'MONTHLY',
+      Metrics: ['UnblendedCost'],
+      GroupBy: [
+        { Type: 'TAG', Key: tagKey },
+        { Type: 'DIMENSION', Key: 'SERVICE' }
+      ]
+    });
+    const rows = groups
+      .map(g => {
+        const raw = String(g.Keys?.[0] || '');
+        const value = raw.includes('$') ? raw.split('$').slice(1).join('$') : raw;
+        return { tagValue: value.trim(), service: String(g.Keys?.[1] || 'Unknown'), amount: parseFloat(g.Metrics?.UnblendedCost?.Amount || '0') };
+      })
+      .filter(r => Math.abs(r.amount) >= 0.005);
+    const result = { tagKey, rows };
+    globalCache.set(cacheKey, result);
+    return result;
+  }
+
+  public static async getTags(month?: string): Promise<{ tags: TagSpendingItem[]; tagsAvailable: boolean; explanation: string; keySummaries?: { tagKey: string; tagged: number; untagged: number; values: number }[] }> {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) {
-      return MockDataService.getTags();
+      return normalizeDemoTags(MockDataService.getTags(), DemoLedger.monthToDate());
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : HISTORICAL_MONTH_TTL_MS;
+    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
     const cacheKey = `tags_${validMonth || 'current'}_${auth.accountId}`;
     const cached = globalCache.get<{ tags: TagSpendingItem[]; tagsAvailable: boolean; explanation: string }>(cacheKey, ttl);
     if (cached) return cached;
@@ -1416,58 +1761,51 @@ export class CostExplorerService {
         return emptyResult;
       }
 
-      // Query top 3 tag keys for actual cost breakdown
+      // v3.2.1: every active key (not just the first four); untagged spend is reported per key in
+      // keySummaries instead of as a "(untagged)" value that repeats the whole bill for every key
       const services = await this.getServices(validMonth);
       const totalAWS = services.reduce((acc, s) => acc + s.currentMonth, 0);
       const tags: TagSpendingItem[] = [];
-
-      for (const tagKey of tagKeys.slice(0, 4)) {
-        try {
-          const tagGroups = await fetchAllCostGroups({
-            TimePeriod: { Start: currentStart, End: currentEnd },
-            Granularity: 'MONTHLY',
-            Metrics: ['UnblendedCost'],
-            GroupBy: [
-              { Type: 'TAG', Key: tagKey },
-              { Type: 'DIMENSION', Key: 'SERVICE' }
-            ]
-          });
-
+      const keySummaries: { tagKey: string; tagged: number; untagged: number; values: number }[] = [];
+      for (let i = 0; i < tagKeys.length; i += 4) {
+        const batch = await Promise.all(
+          tagKeys.slice(i, i + 4).map(k => this.getTagServiceMatrixForKey(k as string, validMonth).catch(() => null))
+        );
+        for (const m of batch) {
+          if (!m) continue;
           const byVal = new Map<string, { cost: number; services: { name: string; cost: number }[] }>();
-          for (const g of tagGroups) {
-            const rawTag = g.Keys?.[0] || `${tagKey}$Untagged`;
-            const valPart = rawTag.includes('$') ? rawTag.split('$').slice(1).join('$') : rawTag;
-            const tagVal = valPart || '(untagged)';
-            const svc = g.Keys?.[1] || 'AWS Service';
-            const amt = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
-            if (amt > 0) {
-              if (!byVal.has(tagVal)) {
-                byVal.set(tagVal, { cost: 0, services: [] });
-              }
-              const entry = byVal.get(tagVal)!;
-              entry.cost += amt;
-              entry.services.push({ name: svc, cost: Number(amt.toFixed(2)) });
+          let untagged = 0;
+          for (const r of m.rows) {
+            if (!r.tagValue) {
+              untagged += r.amount;
+              continue;
             }
+            const e = byVal.get(r.tagValue) || { cost: 0, services: [] };
+            e.cost += r.amount;
+            e.services.push({ name: r.service, cost: Number(r.amount.toFixed(2)) });
+            byVal.set(r.tagValue, e);
           }
-
+          let tagged = 0;
           for (const [val, info] of byVal.entries()) {
+            tagged += info.cost;
             tags.push({
-              tagKey,
+              tagKey: m.tagKey,
               tagValue: val,
               cost: Number(info.cost.toFixed(2)),
               percentOfTotal: totalAWS > 0 ? Number(((info.cost / totalAWS) * 100).toFixed(1)) : 0,
               services: info.services.sort((a, b) => b.cost - a.cost).slice(0, 4)
             });
           }
-        } catch {
-          // Skip tag if query fails
+          keySummaries.push({ tagKey: m.tagKey, tagged: Number(tagged.toFixed(2)), untagged: Number(untagged.toFixed(2)), values: byVal.size });
         }
       }
+      keySummaries.sort((a, b) => b.tagged - a.tagged);
 
       tags.sort((a, b) => b.cost - a.cost);
 
       const result = {
         tags,
+        keySummaries,
         tagsAvailable: tags.length > 0,
         explanation: tags.length > 0
           ? 'Active AWS Cost Allocation Tags tracked in your account.'
@@ -1492,9 +1830,7 @@ export class CostExplorerService {
   ): Promise<CategoryBreakdown> {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
-    if (auth.isDemoMode) {
-      return MockDataService.getCategoryDeepDive(category);
-    }
+    // v3.2: demo mode derives categories from the same service list as every other screen
 
     try {
       const services = await this.getServices(validMonth);
@@ -1502,13 +1838,8 @@ export class CostExplorerService {
 
       const matched = services.filter(s => s.category === category);
       // Note: if Storage is selected and EC2 - Other exists (which holds EBS volumes/snapshots), include it as an informative storage component as well
-      const ec2Other = category === 'Storage'
-        ? services.find(s => s.serviceName === 'EC2 - Other')
-        : undefined;
-
-      const effectiveList = ec2Other && !matched.some(m => m.serviceName === 'EC2 - Other')
-        ? [...matched, ec2Other]
-        : matched;
+      // v3.2: each service belongs to exactly one category, so the five categories add up to the bill
+      const effectiveList = matched;
 
       const catTotal = effectiveList.reduce((acc, s) => acc + s.currentMonth, 0);
       const percentOfTotalSpend = totalAWS > 0 ? Number(((catTotal / totalAWS) * 100).toFixed(1)) : 0;
@@ -1516,7 +1847,7 @@ export class CostExplorerService {
       const guides: Record<DeepDiveCategory, { summary: string; guide: string; recs: string[] }> = {
         Compute: {
           summary: `Compute represents your virtual servers (EC2, Lightsail), web app builders (Amplify), containers, and serverless compute runtime. Your total Compute spend for this period is $${catTotal.toFixed(2)} (${percentOfTotalSpend}% of total AWS bill).`,
-          guide: 'Compute costs are charged per second or hour while virtual machines and workloads are powered on. In this account, EC2 instances run continuously in ap-south-1 (Mumbai) and us-west-2 (Oregon). Stopping unneeded development or staging instances during nights and weekends can yield immediate 30-50% savings.',
+          guide: 'Compute costs are charged per second or hour while virtual machines and workloads are powered on. Stopping unneeded development or staging instances during nights and weekends can yield immediate 30-50% savings.',
           recs: [
             'Review stopped vs running instances on the Machine Names & Inventory page.',
             'Schedule automated stopping of non-production staging servers during off-hours.',
@@ -1589,16 +1920,14 @@ export class CostExplorerService {
         recommendations: meta.recs
       };
     } catch {
-      return MockDataService.getCategoryDeepDive(category);
+      throw new LiveDataUnavailableError(`the ${category} category`);
     }
   }
 
   public static async getDrillDownTree(month?: string): Promise<DrillDownNode> {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
-    if (auth.isDemoMode) {
-      return MockDataService.getDrillDownTree();
-    }
+    // v3.2: demo mode derives the tree from the same service list as every other screen
 
     try {
       const services = await this.getServices(validMonth);
@@ -1660,7 +1989,7 @@ export class CostExplorerService {
         children: catNodes
       };
     } catch {
-      return MockDataService.getDrillDownTree();
+      throw new LiveDataUnavailableError('the drill-down tree');
     }
   }
 

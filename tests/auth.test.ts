@@ -46,7 +46,7 @@ describe('Local Authentication & Session Security', () => {
     const token = generateToken('admin');
     let nextCalled = false;
     const req: any = {
-      path: '/api/cost/departments/export',
+      path: '/cost/departments/export',
       headers: { authorization: `Bearer ${token}` },
       query: {}
     };
@@ -61,23 +61,22 @@ describe('Local Authentication & Session Security', () => {
     expect(req.user).toBe('admin');
   });
 
-  it('authMiddleware accepts token via query parameter ?token=...', () => {
+  it('authMiddleware rejects tokens passed in the query string (v3.1)', () => {
     const token = generateToken('admin');
     let nextCalled = false;
+    let statusCode = 0;
     const req: any = {
-      path: '/api/cost/departments/export',
+      path: '/cost/departments/export',
       headers: {},
       query: { token }
     };
     const res: any = {
-      status: () => res,
+      status: (code: number) => { statusCode = code; return res; },
       json: () => res
     };
-    const next = () => { nextCalled = true; };
-
-    authMiddleware(req, res, next);
-    expect(nextCalled).toBe(true);
-    expect(req.user).toBe('admin');
+    authMiddleware(req, res, () => { nextCalled = true; });
+    expect(nextCalled).toBe(false);
+    expect(statusCode).toBe(401);
   });
 
   it('authMiddleware returns 401 when no token is provided for protected endpoints', () => {
@@ -86,7 +85,7 @@ describe('Local Authentication & Session Security', () => {
     let responseBody: any = null;
 
     const req: any = {
-      path: '/api/cost/departments/export',
+      path: '/cost/departments/export',
       headers: {},
       query: {}
     };

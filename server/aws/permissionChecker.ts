@@ -11,8 +11,10 @@ import {
   getS3Client,
   getCurrentProfile,
   getCurrentRegion,
-  getAvailableAwsProfiles
+  getAvailableAwsProfiles,
+  getCredentialSource
 } from './awsClients.js';
+import { getCredentialSummary } from './credentialStore.js';
 import { executeSafeReadOnlyOperation } from '../security/awsGuard.js';
 import { AuthStatus } from '../../shared/types.js';
 
@@ -34,7 +36,9 @@ export async function checkAwsPermissions(): Promise<AuthStatus> {
       rdsRead: 'untested',
       s3Read: 'untested'
     },
-    availableProfiles
+    availableProfiles,
+    credentialSource: getCredentialSource(),
+    ...(getCredentialSummary().accessKeyIdMasked ? { accessKeyIdMasked: getCredentialSummary().accessKeyIdMasked } : {})
   };
 
   // 1. Check STS Caller Identity (Read-only)

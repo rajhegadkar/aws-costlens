@@ -1,7 +1,7 @@
 # ☁️ AWS CostLens — Self-Hosted, 100% Read-Only AWS FinOps Dashboard
 
 [![CI & Read-Only Security Audit](https://github.com/rajhegadkar/aws-costlens/actions/workflows/ci.yml/badge.svg)](https://github.com/rajhegadkar/aws-costlens/actions)
-[![Release](https://img.shields.io/badge/Release-v3.0.0-orange.svg)](https://github.com/rajhegadkar/aws-costlens/releases/tag/v3.0.0)
+[![Release](https://img.shields.io/badge/Release-v3.2.4-orange.svg)](https://github.com/rajhegadkar/aws-costlens/releases/tag/v3.2.4)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Read-Only Safety](https://img.shields.io/badge/AWS%20API-100%25%20Read--Only%20Enforced-emerald.svg)](#-critical-safety-architecture--100-read-only)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
@@ -14,6 +14,39 @@
 Run it on **any Windows PC, Ubuntu/Linux server, macOS laptop, Docker container, or GitHub Codespace**. Zero third-party SaaS agents, zero telemetry, and zero AWS write permissions required.
 
 ---
+
+## 🧮 Version 3.2.1 — Shared costs traced per resource
+
+- **Fully-loaded cost per resource.** Every line on Department Bifurcation shows its direct cost, its share of shared services and tax, and the total. Department totals are the sum of their resources.
+- **Tax follows the account.** Each AWS account's effective tax rate (tax ÷ pre-tax spend, from Cost Explorer) is applied to the resources of that account, so an untaxed account is not charged another account's GST.
+- **Public IPv4 addresses** are charged to the running instances that hold them ($0.005/hour); the rest of the VPC bill, Route 53, VPC endpoints and the Cost Explorer API are shared in proportion to direct spend.
+- **Linked AWS accounts.** Settings → Linked AWS accounts lists the machines, buckets and databases of other accounts (for example Organization member accounts) through a read-only IAM role. Only the role ARN is stored. Or set `CROSS_ACCOUNT_ROLE_ARNS` in `.env`. The connected key needs `sts:AssumeRole` on that role.
+- Linked Accounts page shows each account's own top services. Bill & Reconciliation no longer double counts India GST / Marketplace tax-invoice copies.
+
+## 🧾 Version 3.2 — Matches the official AWS invoice
+
+- **Bill & Reconciliation** compares Cost Explorer with the invoice AWS actually issued (AWS Invoicing API), shows the variance per component and the amount in your billing currency. Requires the read-only permission `invoicing:ListInvoiceSummaries` and payer-account credentials.
+- **Credits and refunds are included** in every total (v3.0/3.1 ignored them).
+- **Department costs** come from cost allocation tags (exact) or clearly labelled estimates; nothing is invented and totals add up without a balancing plug. Set `ALLOCATION_TAG_KEYS=Department,Project` to choose the tag.
+- One forecast everywhere, correct daily labels, responsive top bar, and a simulated-AWS test suite. See [CHANGELOG.md](CHANGELOG.md).
+
+## 🔐 Version 3.1 — Security & Accuracy Release
+
+v3.1 fixes every finding from the November 2026 software audit. Upgrade if you run v3.0 anywhere other than a single private laptop.
+
+- **Auth bypass fixed**: requests to `/API/...` (any casing) no longer skip the login check.
+- **Safe defaults**: binds to `127.0.0.1` by default; refuses to listen on the network with the default or a weak password; first launch generates a random password.
+- **Sessions**: opaque server-side tokens, 12-hour lifetime, logout is final, no `?token=` URLs, no shared `JWT_SECRET` default.
+- **Brute-force limit** can no longer be bypassed with `X-Forwarded-For` (set `TRUST_PROXY` only behind a real proxy).
+- **Honest reports**: the Executive PDF, CSV and UI disclose the real balancing adjustment instead of "Certified 100% reconciled / $0.00 variance", label Cost Explorer as the source, and watermark demo data.
+- **No fabricated data**: if live AWS calls fail, you get a clear "temporarily unavailable" message or the last cached result, never sample resources.
+- **PDF hardening**: all values HTML-escaped; Chrome renders with JavaScript and network disabled.
+- **Validated config writes**, bounded cache, allow-listed AWS profiles, paid Cost Explorer calls limited to known services, generic client error messages, CSP and other security headers.
+- **Fixed Docker image** (it could not start in v3.0), launch scripts, UTC billing-period math, configurable FX rates (`FX_RATES`), code-split frontend, ESLint, Dependabot, and a CI pipeline with secret scanning, dependency audit and a Docker smoke test.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
+> **Upgrading from v3.0:** rotate any AWS access key that was stored in `.env`, set a strong `APP_ADMIN_PASSWORD`, and copy your `data/department-config.json` across. Everyone must sign in again.
 
 ## 🚀 Version 3.0 Release Highlights
 
@@ -132,9 +165,9 @@ Run AWS CostLens in an isolated production Alpine container with automatic healt
 git clone https://github.com/rajhegadkar/aws-costlens.git
 cd aws-costlens
 
-# 1. Create your environment file
-cp .env.example .env
-# Edit .env to set APP_ADMIN_PASSWORD and optional AWS credentials
+# 1. Create your environment file (generates a random admin password)
+node scripts/init-env.cjs
+# Edit .env to choose your AWS_PROFILE (SSO or role recommended)
 
 # 2. Build and start in background
 docker compose up -d --build
@@ -194,10 +227,13 @@ By default, the web interface is protected by a local login screen:
 | Setting | Default Value | Environment Variable | Description |
 | :--- | :--- | :--- | :--- |
 | **Username** | `admin` | `APP_ADMIN_USER` | Dashboard login username |
-| **Password** | `admin123` | `APP_ADMIN_PASSWORD` | Dashboard login password *(change in production!)* |
-| **Session Secret** | *(built-in fallback)* | `JWT_SECRET` | Secret key used to sign 7-day HMAC session tokens |
+| **Password** | *(random, generated on first launch)* | `APP_ADMIN_PASSWORD` | Dashboard login password. 10+ characters required for network access |
+| **Session Length** | `12` hours | `SESSION_HOURS` | Server-side session lifetime (sessions end when the server restarts) |
 | **Server Port** | `4000` | `PORT` | HTTP port for the web UI and REST API |
-| **Bind Address** | `0.0.0.0` | `HOST` | `0.0.0.0` allows LAN access; set `127.0.0.1` for localhost-only |
+| **Bind Address** | `127.0.0.1` | `HOST` | Local-only by default; `0.0.0.0` allows LAN access (strong password required) |
+| **FX Rates** | built-in | `FX_RATES`, `FX_RATES_AS_OF` | e.g. `INR=86.50,EUR=0.92,GBP=0.79` (units per 1 USD) |
+| **Trusted Proxies** | off | `TRUST_PROXY` | Number of reverse-proxy hops to trust for client IPs |
+| **HTTPS** | `false` | `HTTPS` | Set `true` when a TLS proxy is in front (enables HSTS) |
 | **AWS Region** | `us-east-1` | `AWS_REGION` | Default region for STS and inventory discovery |
 | **AWS Profile** | `default` | `AWS_PROFILE` | Named profile from `~/.aws/credentials` |
 | **Cache TTL** | `3600000` (1 hour) | `CACHE_TTL_MS` | Cache duration in ms to minimize AWS Cost Explorer API fees |
@@ -221,6 +257,26 @@ AWS CostLens supports the standard **AWS SDK v3 Credential Provider Chain**:
 
 ---
 
+### Connecting with an access key in the app (v3.1)
+
+Open **Settings → Connect with an AWS Access Key**, paste the Access Key ID and Secret Access Key (plus Session Token for temporary `ASIA…` keys), choose a region and click **Connect & test**.
+
+- The key is verified with `sts:GetCallerIdentity` before it is used, and it takes priority over profiles and `.env` keys until you click **Remove key**.
+- The secret is never sent back to the browser or written to logs. The page shows only a masked key ID (e.g. `AKIA…WXYZ`).
+- By default the key lives in server memory and is forgotten on restart. Tick **Remember on this computer** to save it in `data/aws-credentials.enc.json`, encrypted with AES-256-GCM using a key derived from `APP_ADMIN_PASSWORD`. Changing the admin password makes the saved key unreadable (re-enter it).
+- Keys can only be entered from the computer running CostLens (`http://localhost:4000`) or over HTTPS, so they never cross the network unencrypted.
+- Use a dedicated IAM user with only the policy below. SSO or role profiles remain the safer choice because their credentials expire.
+
+### Linked AWS accounts (v3.2.4)
+
+Costs for every account in an AWS Organization already come from the payer account. To also list each resource of a member account:
+
+1. In the member account create a role (e.g. `CostLensReadOnly`) whose trust policy allows the connected account (`arn:aws:iam::<CONNECTED_ACCOUNT_ID>:root`) to `sts:AssumeRole`, with the read-only permissions `ec2:Describe*` (Instances, Volumes, Addresses, Regions), `rds:DescribeDBInstances`, `s3:ListAllMyBuckets`, `s3:GetBucketLocation`, `s3:GetBucketTagging`.
+2. Allow the connected key to assume it: `{"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "arn:aws:iam::<MEMBER_ACCOUNT_ID>:role/CostLensReadOnly"}`.
+3. Paste the role ARN in **Settings → Linked AWS accounts** (stored in `data/linked-accounts.json`), or list ARNs in `CROSS_ACCOUNT_ROLE_ARNS`.
+
+`AssumeRole` is the only non-`Get/Describe/List` call the read-only guard allows; it returns temporary credentials, and every call made with them goes through the same guard.
+
 ## 📋 Recommended Read-Only AWS IAM Policy
 
 Follow least-privilege best practices by attaching this **100% Read-Only IAM Policy** to the IAM User or Role used by AWS CostLens:
@@ -238,8 +294,10 @@ Follow least-privilege best practices by attaching this **100% Read-Only IAM Pol
         "ce:GetDimensionValues",
         "ce:GetTags",
         "ce:GetReservationUtilization",
+        "ce:GetReservationCoverage",
         "ce:GetSavingsPlansUtilization",
-        "ce:GetSavingsPlansCoverage"
+        "ce:GetSavingsPlansCoverage",
+        "ce:GetCostCategories"
       ],
       "Resource": "*"
     },
@@ -248,13 +306,20 @@ Follow least-privilege best practices by attaching this **100% Read-Only IAM Pol
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeInstances",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeAddresses",
         "ec2:DescribeRegions",
         "ec2:DescribeTags",
         "rds:DescribeDBInstances",
         "s3:ListAllMyBuckets",
         "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketTagging",
         "cloudtrail:LookupEvents",
-        "sts:GetCallerIdentity"
+        "sts:GetCallerIdentity",
+        "invoicing:ListInvoiceSummaries",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*"
     }
@@ -266,26 +331,17 @@ Follow least-privilege best practices by attaching this **100% Read-Only IAM Pol
 
 ## 🌐 Accessing Across Your Local Wi-Fi / LAN
 
-By default, AWS CostLens binds to `0.0.0.0:4000` and prints your local network IP address on startup:
+Since v3.1, AWS CostLens listens on `127.0.0.1` only. To share it on your network:
 
-```text
-=====================================================
-🔒 AWS COST EXPLORER (READ-ONLY) SERVER STARTED
-📡 Local URL:   http://localhost:4000
-🌐 Network LAN: http://192.168.1.100:4000
-🛡️  Read-Only Safety Guard: ENFORCED
-=====================================================
-```
+1. Set a strong `APP_ADMIN_PASSWORD` (10+ characters) in `.env`. The server refuses to start on the network otherwise.
+2. Set `HOST=0.0.0.0`.
+3. Strongly recommended: put a TLS reverse proxy (Caddy, nginx, IIS) in front, then set `HTTPS=true` and `TRUST_PROXY=1`. Without TLS, the password and session token cross the network in clear text.
+4. Open the firewall port only for the network that needs it:
+   ```powershell
+   New-NetFirewallRule -DisplayName "AWS CostLens Port 4000" -Direction Inbound -LocalPort 4000 -Protocol TCP -Action Allow -Profile Private
+   ```
 
-- Open `http://<YOUR-LAN-IP>:4000` from any phone, tablet, or laptop on the same network.
-- **Windows Firewall Tip**: If other devices on your Wi-Fi cannot connect, allow port `4000` in PowerShell (Admin):
-  ```powershell
-  New-NetFirewallRule -DisplayName "AWS CostLens Port 4000" -Direction Inbound -LocalPort 4000 -Protocol TCP -Action Allow
-  ```
-- **Ubuntu UFW Firewall Tip**:
-  ```bash
-  sudo ufw allow 4000/tcp
-  ```
+> **Roles are view presets, not access control.** The Finance / DevOps / Executive switch only changes which menu items show. Everyone who signs in uses the single admin account and can see all data.
 
 ---
 
@@ -300,6 +356,12 @@ npm run dev
 
 # Run TypeScript typechecking across frontend and backend
 npm run typecheck
+
+# Lint
+npm run lint
+
+# Runtime dependency audit (high and above)
+npm run audit:deps
 
 # Run unit & integration test suite (Vitest)
 npm test

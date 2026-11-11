@@ -1,9 +1,8 @@
 import { CostExplorerService } from './costExplorerService.js';
+import { HttpError, LiveDataUnavailableError } from '../http.js';
 import { globalCache } from '../cache/fileCache.js';
-import {
-  CostForecastReport,
-  ForecastPoint
-} from '../../shared/types.js';
+import { getCurrentRegion } from './awsClients.js';
+import { CostForecastReport, ForecastPoint } from '../../shared/types.js';
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -11,128 +10,157 @@ function round2(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
 }
 
+export interface MonthProjection {
+  completedDays: number;
+  daysInMonth: number;
+  remainingDays: number;
+  runRateDaily: number;
+  projectedMonthEnd: number;
+  min: number;
+  max: number;
+}
+
+/**
+ * v3.2: the ONE month-end projection used everywhere (Overview, Forecast, Executive report).
+ *
+ * monthToDate covers completed UTC days only (Cost Explorer data for "today" is partial).
+ * Run rate = 70% average of the last 7 completed days + 30% month-to-date average, when at least
+ * 7 completed days exist; otherwise the month-to-date average.
+ * Range = remaining days at 90% .. 118% of the run rate (spikes are more common than dips).
+ */
+export function projectMonthEnd(input: {
+  monthToDate: number;
+  completedDays: number;
+  daysInMonth: number;
+  recentCompletedDaily?: number[];
+}): MonthProjection {
+  const daysInMonth = Math.max(1, input.daysInMonth);
+  const completedDays = Math.min(Math.max(0, input.completedDays), daysInMonth);
+  const remainingDays = daysInMonth - completedDays;
+  const mtdAvg = completedDays > 0 ? input.monthToDate / completedDays : 0;
+  const recent = (input.recentCompletedDaily || []).filter(a => Number.isFinite(a));
+  let runRate = mtdAvg;
+  if (recent.length >= 7 && completedDays > 0) {
+    const last7 = recent.slice(-7);
+    runRate = (last7.reduce((a, b) => a + b, 0) / 7) * 0.7 + mtdAvg * 0.3;
+  } else if (completedDays === 0 && recent.length > 0) {
+    runRate = recent.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, recent.length);
+  }
+  runRate = Math.max(0, runRate);
+  return {
+    completedDays,
+    daysInMonth,
+    remainingDays,
+    runRateDaily: round2(runRate),
+    projectedMonthEnd: round2(input.monthToDate + remainingDays * runRate),
+    min: round2(input.monthToDate + remainingDays * runRate * 0.9),
+    max: round2(input.monthToDate + remainingDays * runRate * 1.18)
+  };
+}
+
+/** Completed UTC days in the current month (Cost Explorer month-to-date excludes today). */
+export function completedDaysThisMonth(now = new Date()): number {
+  return Math.max(0, now.getUTCDate() - 1);
+}
+
+function previousMonthKey(now = new Date()): string {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 export class ForecastService {
-  /**
-   * Generates predictive cost forecast for the current billing cycle
-   * using weighted run-rate modeling and standard deviation bounds.
-   */
+  /** Month-end forecast for the current billing month. */
   public static async getForecast(): Promise<CostForecastReport> {
-    const cacheKey = 'cost_forecast_report';
+    const now = new Date();
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth();
+    const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+    const auth = await CostExplorerService.getAuthStatus();
+    const cacheKey = `cost_forecast_report_${monthKey}_${auth.isDemoMode ? 'demo' : auth.accountId}_${getCurrentRegion()}`;
     const cached = globalCache.get<CostForecastReport>(cacheKey, CACHE_TTL_MS);
     if (cached) return cached;
 
     try {
-      const [overview, dailySummary, services] = await Promise.all([
+      const prevKey = previousMonthKey(now);
+      const [overview, dailySummary, services, prevServices] = await Promise.all([
         CostExplorerService.getDashboardOverview(),
         CostExplorerService.getDailySummary(),
-        CostExplorerService.getServices()
+        CostExplorerService.getServices(),
+        CostExplorerService.getServices(prevKey).catch(() => [])
       ]);
 
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = now.getMonth();
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      const daysElapsed = Math.min(Math.max(now.getDate(), 1), daysInMonth);
-      const remainingDays = Math.max(daysInMonth - daysElapsed, 0);
+      const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+      const todayStr = now.toISOString().slice(0, 10);
+      const monthPrefix = monthKey + '-';
+      const completed = (dailySummary.dailyPoints || []).filter(p => p.date < todayStr);
+      const p = projectMonthEnd({
+        monthToDate: overview.currentMonthSpend || 0,
+        completedDays: completedDaysThisMonth(now),
+        daysInMonth,
+        recentCompletedDaily: completed.map(x => x.amount)
+      });
 
-      const currentSpend = overview.currentMonthSpend || 0;
-      const previousSpend = overview.previousMonthSpend || (currentSpend * 0.95);
+      // Full previous calendar month (not month-to-date) for a like-for-like growth figure
+      const previousFullMonth = round2(prevServices.reduce((a, s) => a + s.currentMonth, 0));
+      const projectedGrowthPercent = previousFullMonth > 0 ? round2(((p.projectedMonthEnd - previousFullMonth) / previousFullMonth) * 100) : 0;
 
-      // Calculate recent daily burn rate (favoring the last 7 days)
-      const recentPoints = dailySummary.dailyPoints || [];
-      const validAmounts = recentPoints
-        .map(p => p.amount)
-        .filter(a => Number.isFinite(a) && a > 0);
+      const actualByDate = new Map<string, number>();
+      for (const pt of completed) if (pt.date.startsWith(monthPrefix)) actualByDate.set(pt.date, pt.amount);
 
-      let runRateDaily = overview.avgDailySpend || (daysElapsed > 0 ? currentSpend / daysElapsed : 0);
-      if (validAmounts.length >= 7) {
-        const last7 = validAmounts.slice(-7);
-        const last7Avg = last7.reduce((a, b) => a + b, 0) / last7.length;
-        // 70% weight to last 7 days, 30% weight to month average
-        runRateDaily = last7Avg * 0.70 + (currentSpend / daysElapsed) * 0.30;
-      }
-      runRateDaily = round2(runRateDaily);
-
-      // Projected month-end total
-      const projectedMonthEnd = round2(currentSpend + remainingDays * runRateDaily);
-      const projectedGrowthPercent = previousSpend > 0
-        ? round2(((projectedMonthEnd - previousSpend) / previousSpend) * 100)
-        : 0;
-
-      // Confidence Interval: min (-8% variance), expected, max (+15% spike variance)
-      const confidenceInterval = {
-        min: round2(currentSpend + remainingDays * (runRateDaily * 0.90)),
-        expected: projectedMonthEnd,
-        max: round2(currentSpend + remainingDays * (runRateDaily * 1.18))
-      };
-
-      // Construct daily timeline points from day 1 to daysInMonth
       const dailyPoints: ForecastPoint[] = [];
-      const monthStr = String(month + 1).padStart(2, '0');
-
-      // Actual historical points for current month
-      const dailyPointMap = new Map<string, number>();
-      for (const p of recentPoints) {
-        dailyPointMap.set(p.date, p.amount);
-      }
-
+      const fallbackActual = p.completedDays > 0 ? (overview.currentMonthSpend || 0) / p.completedDays : 0;
       for (let day = 1; day <= daysInMonth; day++) {
-        const dayStr = String(day).padStart(2, '0');
-        const dateKey = `${year}-${monthStr}-${dayStr}`;
-
-        if (day <= daysElapsed) {
-          const actual = dailyPointMap.get(dateKey) ?? (currentSpend / daysElapsed);
-          dailyPoints.push({
-            date: dateKey,
-            dayOfMonth: day,
-            actualSpend: round2(actual),
-            projectedSpend: undefined
-          });
+        const dateKey = `${monthPrefix}${String(day).padStart(2, '0')}`;
+        if (day <= p.completedDays) {
+          dailyPoints.push({ date: dateKey, dayOfMonth: day, actualSpend: round2(actualByDate.get(dateKey) ?? fallbackActual), projectedSpend: undefined });
         } else {
-          // Future projected day
-          const dayVariance = 0.96 + ((day * 7) % 9) / 100; // Realistic minor daily fluctuation
-          const projectedDaily = round2(runRateDaily * dayVariance);
           dailyPoints.push({
             date: dateKey,
             dayOfMonth: day,
-            projectedSpend: projectedDaily,
-            minConfidence: round2(projectedDaily * 0.90),
-            maxConfidence: round2(projectedDaily * 1.18)
+            projectedSpend: p.runRateDaily,
+            minConfidence: round2(p.runRateDaily * 0.9),
+            maxConfidence: round2(p.runRateDaily * 1.18)
           });
         }
       }
 
-      // Top cost drivers contributing to growth
+      const prevByName = new Map(prevServices.map(s => [s.serviceName, s.currentMonth]));
+      const factor = p.completedDays > 0 ? daysInMonth / p.completedDays : 1;
       const keyDrivers = services
-        .filter(s => s.serviceName.toLowerCase() !== 'tax')
-        .sort((a, b) => (b.changeAmount || 0) - (a.changeAmount || 0))
-        .slice(0, 4)
+        .filter(s => s.serviceName.toLowerCase() !== 'tax' && s.currentMonth > 0)
         .map(s => {
-          const runRateFactor = daysElapsed > 0 ? daysInMonth / daysElapsed : 1;
-          const projectedCost = round2(s.currentMonth * runRateFactor);
-          const growth = s.previousMonth > 0
-            ? round2(((projectedCost - s.previousMonth) / s.previousMonth) * 100)
-            : 0;
+          const projectedCost = round2(s.currentMonth * factor);
+          const prevFull = prevByName.get(s.serviceName) || 0;
           return {
             serviceName: s.serviceName,
             projectedCost,
-            growthPercent: growth,
-            driverSummary: s.changeAmount > 0
-              ? `Trending +$${round2(s.changeAmount)} higher than previous month.`
-              : 'Steady spending baseline.'
+            growthPercent: prevFull > 0 ? round2(((projectedCost - prevFull) / prevFull) * 100) : 0,
+            delta: projectedCost - prevFull,
+            prevFull
           };
-        });
+        })
+        .sort((a, b) => b.delta - a.delta)
+        .slice(0, 4)
+        .map(d => ({
+          serviceName: d.serviceName,
+          projectedCost: d.projectedCost,
+          growthPercent: d.growthPercent,
+          driverSummary:
+            d.prevFull > 0
+              ? `${d.delta >= 0 ? '+' : '−'}$${Math.abs(round2(d.delta)).toFixed(2)} vs last month's $${round2(d.prevFull).toFixed(2)} at the current pace.`
+              : 'New this month (no spend last month).'
+        }));
 
       const report: CostForecastReport = {
-        billingPeriod: `${now.toLocaleString('default', { month: 'long' })} ${year}`,
-        currentMonthSpend: round2(currentSpend),
-        daysElapsed,
+        billingPeriod: now.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+        currentMonthSpend: round2(overview.currentMonthSpend || 0),
+        daysElapsed: p.completedDays,
         daysInMonth,
-        runRateDaily,
-        previousMonthSpend: round2(previousSpend),
-        projectedMonthEnd,
+        runRateDaily: p.runRateDaily,
+        previousMonthSpend: previousFullMonth,
+        projectedMonthEnd: p.projectedMonthEnd,
         projectedGrowthPercent,
-        confidenceInterval,
+        confidenceInterval: { min: p.min, expected: p.projectedMonthEnd, max: p.max },
         dailyPoints,
         keyDrivers
       };
@@ -140,70 +168,30 @@ export class ForecastService {
       globalCache.set(cacheKey, report);
       return report;
     } catch (err: any) {
-      console.warn('[FORECAST] Error generating forecast, using fallback:', err.message);
-      return this.getMockForecast();
+      console.warn('[FORECAST] Error generating forecast:', err.message);
+      const stale = globalCache.getStale<CostForecastReport>(cacheKey);
+      if (stale) return stale;
+      if (err instanceof HttpError) throw err;
+      throw new LiveDataUnavailableError('the forecast');
     }
   }
 
+  /** Kept for compatibility with older callers/tests: an empty, clearly-zero forecast. */
   public static getMockForecast(): CostForecastReport {
     const now = new Date();
-    const daysInMonth = 30;
-    const daysElapsed = 18;
-    const remainingDays = daysInMonth - daysElapsed;
-    const currentMonthSpend = 196.80;
-    const previousMonthSpend = 184.20;
-    const runRateDaily = 6.45;
-    const projectedMonthEnd = round2(currentMonthSpend + remainingDays * runRateDaily);
-
-    const dailyPoints: ForecastPoint[] = [];
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dateKey = `2026-11-${String(day).padStart(2, '0')}`;
-      if (day <= daysElapsed) {
-        dailyPoints.push({
-          date: dateKey,
-          dayOfMonth: day,
-          actualSpend: round2(5.80 + ((day * 3) % 4) * 0.4)
-        });
-      } else {
-        dailyPoints.push({
-          date: dateKey,
-          dayOfMonth: day,
-          projectedSpend: round2(runRateDaily),
-          minConfidence: round2(runRateDaily * 0.90),
-          maxConfidence: round2(runRateDaily * 1.18)
-        });
-      }
-    }
-
+    const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
     return {
-      billingPeriod: 'November 2026',
-      currentMonthSpend,
-      daysElapsed,
+      billingPeriod: now.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+      currentMonthSpend: 0,
+      daysElapsed: completedDaysThisMonth(now),
       daysInMonth,
-      runRateDaily,
-      previousMonthSpend,
-      projectedMonthEnd,
-      projectedGrowthPercent: 12.5,
-      confidenceInterval: {
-        min: round2(projectedMonthEnd * 0.92),
-        expected: projectedMonthEnd,
-        max: round2(projectedMonthEnd * 1.15)
-      },
-      dailyPoints,
-      keyDrivers: [
-        {
-          serviceName: 'Amazon Elastic Compute Cloud - Compute',
-          projectedCost: 114.20,
-          growthPercent: 8.4,
-          driverSummary: 'Steady compute on-demand runtime across primary web instances.'
-        },
-        {
-          serviceName: 'Amazon Simple Storage Service',
-          projectedCost: 48.60,
-          growthPercent: 14.2,
-          driverSummary: 'Increased backup snapshots and data ingestion.'
-        }
-      ]
+      runRateDaily: 0,
+      previousMonthSpend: 0,
+      projectedMonthEnd: 0,
+      projectedGrowthPercent: 0,
+      confidenceInterval: { min: 0, expected: 0, max: 0 },
+      dailyPoints: [],
+      keyDrivers: []
     };
   }
 }

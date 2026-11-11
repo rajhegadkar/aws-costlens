@@ -1,28 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Navbar } from './components/layout/Navbar.js';
 import { Sidebar } from './components/layout/Sidebar.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
-import { ServicesPage } from './pages/ServicesPage.js';
-import { ServiceDetailPage } from './pages/ServiceDetailPage.js';
-import { DrillDownPage } from './pages/DrillDownPage.js';
-import { RegionsPage } from './pages/RegionsPage.js';
-import { DailyCostsPage } from './pages/DailyCostsPage.js';
-import { CategoriesPage } from './pages/CategoriesPage.js';
-import { TagsPage } from './pages/TagsPage.js';
-import { AccountsPage } from './pages/AccountsPage.js';
-import { AnomaliesPage } from './pages/AnomaliesPage.js';
-import { GlossaryPage } from './pages/GlossaryPage.js';
-import { ExportPage } from './pages/ExportPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
-import { InventoryPage } from './pages/InventoryPage.js';
-import { ActivityPage } from './pages/ActivityPage.js';
-import { InvoiceReconciliationPage } from './pages/InvoiceReconciliationPage.js';
-import { DepartmentBifurcationPage } from './pages/DepartmentBifurcationPage.js';
-import { WasteHunterPage } from './pages/WasteHunterPage.js';
-import { ForecastPage } from './pages/ForecastPage.js';
-import { ExecutiveReportPage } from './pages/ExecutiveReportPage.js';
-import { AskQuestionPage } from './pages/AskQuestionPage.js';
 import { FloatingAskButton } from './components/common/FloatingAskButton.js';
 import { ErrorBoundary } from './components/common/ErrorBoundary.js';
 import { CurrencyProvider } from './context/CurrencyContext.js';
@@ -50,6 +30,28 @@ import {
   MonthOption,
   DeepDiveCategory
 } from '../shared/types.js';
+
+// v3.1: pages are code-split so the first load only ships the overview and shell.
+const ServicesPage = lazy(() => import('./pages/ServicesPage.js').then(m => ({ default: m.ServicesPage })));
+const ServiceDetailPage = lazy(() => import('./pages/ServiceDetailPage.js').then(m => ({ default: m.ServiceDetailPage })));
+const DrillDownPage = lazy(() => import('./pages/DrillDownPage.js').then(m => ({ default: m.DrillDownPage })));
+const RegionsPage = lazy(() => import('./pages/RegionsPage.js').then(m => ({ default: m.RegionsPage })));
+const DailyCostsPage = lazy(() => import('./pages/DailyCostsPage.js').then(m => ({ default: m.DailyCostsPage })));
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage.js').then(m => ({ default: m.CategoriesPage })));
+const TagsPage = lazy(() => import('./pages/TagsPage.js').then(m => ({ default: m.TagsPage })));
+const AccountsPage = lazy(() => import('./pages/AccountsPage.js').then(m => ({ default: m.AccountsPage })));
+const AnomaliesPage = lazy(() => import('./pages/AnomaliesPage.js').then(m => ({ default: m.AnomaliesPage })));
+const GlossaryPage = lazy(() => import('./pages/GlossaryPage.js').then(m => ({ default: m.GlossaryPage })));
+const ExportPage = lazy(() => import('./pages/ExportPage.js').then(m => ({ default: m.ExportPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.js').then(m => ({ default: m.SettingsPage })));
+const InventoryPage = lazy(() => import('./pages/InventoryPage.js').then(m => ({ default: m.InventoryPage })));
+const ActivityPage = lazy(() => import('./pages/ActivityPage.js').then(m => ({ default: m.ActivityPage })));
+const InvoiceReconciliationPage = lazy(() => import('./pages/InvoiceReconciliationPage.js').then(m => ({ default: m.InvoiceReconciliationPage })));
+const DepartmentBifurcationPage = lazy(() => import('./pages/DepartmentBifurcationPage.js').then(m => ({ default: m.DepartmentBifurcationPage })));
+const WasteHunterPage = lazy(() => import('./pages/WasteHunterPage.js').then(m => ({ default: m.WasteHunterPage })));
+const ForecastPage = lazy(() => import('./pages/ForecastPage.js').then(m => ({ default: m.ForecastPage })));
+const ExecutiveReportPage = lazy(() => import('./pages/ExecutiveReportPage.js').then(m => ({ default: m.ExecutiveReportPage })));
+const AskQuestionPage = lazy(() => import('./pages/AskQuestionPage.js').then(m => ({ default: m.AskQuestionPage })));
 
 function getInitialPageFromHash(): string {
   if (typeof window === 'undefined') return 'overview';
@@ -406,7 +408,7 @@ export function App() {
         return <RegionsPage regions={regions} />;
 
       case 'daily':
-        return dailySummary ? <DailyCostsPage dailySummary={dailySummary} /> : null;
+        return dailySummary ? <DailyCostsPage dailySummary={dailySummary} selectedMonth={selectedMonth} /> : null;
 
       case 'ask':
         return (
@@ -517,6 +519,14 @@ export function App() {
             authStatus={authStatus}
             onProfileChange={handleProfileChange}
             onRefreshAuth={(newStatus) => setAuthStatus(newStatus)}
+            onCredentialsChanged={async () => {
+              setLoading(true);
+              try {
+                await loadData();
+              } finally {
+                setLoading(false);
+              }
+            }}
           />
         );
 
@@ -568,8 +578,15 @@ export function App() {
               />
             </div>
             <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 max-w-7xl mx-auto w-full print:p-0 print:m-0 print:max-w-none print:w-full">
-              <ErrorBoundary onResetPage={() => handleNavigate('overview')}>
-                {renderContent()}
+              {authStatus?.isDemoMode && selectedMonth && selectedMonth !== 'current' && availableMonths[0] && selectedMonth !== availableMonths[0].value && (
+                <div className="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 print:hidden">
+                  Demo mode shows the same sample month whichever month you pick. Connect an AWS account to see real history.
+                </div>
+              )}
+                            <ErrorBoundary onResetPage={() => handleNavigate('overview')}>
+                <Suspense fallback={<div className="p-12 text-center text-slate-400 text-sm">Loading...</div>}>
+                  {renderContent()}
+                </Suspense>
               </ErrorBoundary>
             </main>
           </div>

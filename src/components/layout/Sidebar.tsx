@@ -49,7 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const NAV_ITEMS = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, category: 'Core' },
-    { id: 'forecast', label: 'Cost Forecasting', icon: TrendingUp, category: 'Core', badge: 'V3' },
+    { id: 'forecast', label: 'Cost Forecasting', icon: TrendingUp, category: 'Core' },
     { id: 'ask', label: 'Ask CostLens (Q&A)', icon: Sparkles, category: 'Core', badge: 'Q&A' },
     { id: 'invoice', label: 'Bill & Reconciliation', icon: Receipt, category: 'Core' },
     { id: 'services', label: 'AWS Services', icon: Layers, category: 'Core' },
@@ -66,15 +66,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'datatransfer', label: 'Data Transfer', icon: ArrowLeftRight, category: 'Deep Dives' },
     { id: 'ai', label: 'AI & Bedrock', icon: Bot, category: 'Deep Dives' },
 
-    { id: 'departments', label: 'Department Bifurcation', icon: Building2, category: 'Allocation', badge: 'V2' },
+    { id: 'departments', label: 'Department Bifurcation', icon: Building2, category: 'Allocation' },
     { id: 'tags', label: 'Cost Tags', icon: Tags, category: 'Allocation' },
     { id: 'accounts', label: 'Linked Accounts', icon: Users, category: 'Allocation' },
 
-    { id: 'waste', label: 'FinOps Waste Hunter', icon: Trash2, category: 'Insights', badge: 'V3' },
+    { id: 'waste', label: 'FinOps Waste Hunter', icon: Trash2, category: 'Insights' },
     { id: 'anomalies', label: 'Anomalies & Savings', icon: AlertTriangle, category: 'Insights' },
     { id: 'glossary', label: 'Plain English Glossary', icon: BookOpen, category: 'Insights' },
 
-    { id: 'executive', label: 'Executive Board Report', icon: FileText, category: 'System', badge: 'V3' },
+    { id: 'executive', label: 'Executive Board Report', icon: FileText, category: 'System' },
     { id: 'export', label: 'Export & Reports', icon: Download, category: 'System' },
     { id: 'settings', label: 'Safety & Permissions', icon: ShieldCheck, category: 'System' }
   ];

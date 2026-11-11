@@ -31,11 +31,7 @@ fi
 
 # 3. Check for .env file
 if [ ! -f ".env" ]; then
-    if [ -f ".env.example" ]; then
-        echo "[INFO] Creating .env from .env.example..."
-        cp .env.example .env
-        echo "[NOTICE] Default .env created. You can customize AWS settings in .env anytime."
-    fi
+    node scripts/init-env.cjs
 fi
 
 # 4. Check for dependencies
@@ -45,7 +41,7 @@ if [ ! -d "node_modules" ]; then
 fi
 
 # 5. Check for production build
-if [ ! -f "dist/index.html" ] || [ ! -f "dist/server/server/index.js" ]; then
+if [ ! -f "dist/index.html" ] || [ ! -f "dist-server/server/index.js" ]; then
     echo "[INFO] Building production client and server bundles..."
     npm run build
 fi
@@ -64,13 +60,11 @@ if [ -z "$LAN_IP" ] && command -v ipconfig >/dev/null 2>&1; then
     LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || true)
 fi
 if [ -n "$LAN_IP" ]; then
-    echo "  * LAN Network:   http://${LAN_IP}:4000 (Open on phones, tablets, or other PCs)"
+    echo "  * LAN access is OFF by default (HOST=127.0.0.1). See README to enable it safely."
 fi
 
 echo ""
-echo "[INFO] Default Dashboard Login:"
-echo "       Username: admin"
-echo "       Password: admin123"
+echo "[INFO] Sign in with APP_ADMIN_USER / APP_ADMIN_PASSWORD from your .env file."
 echo "======================================================="
 echo ""
 echo "Press Ctrl+C to stop the server anytime."

@@ -32,6 +32,22 @@ export interface AuthStatus {
   };
   availableProfiles: string[];
   message?: string;
+  /** v3.1: where the AWS credentials come from */
+  credentialSource?: 'app-access-key' | 'profile' | 'environment-keys' | 'default-chain';
+  /** v3.1: masked key id when an access key entered in the app is in use (e.g. AKIA…WXYZ) */
+  accessKeyIdMasked?: string;
+}
+
+/** v3.1: summary of an access key entered in the app. The secret is never sent to the browser. */
+export interface AppCredentialSummary {
+  configured: boolean;
+  accessKeyIdMasked?: string;
+  keyType?: 'long-term (AKIA)' | 'temporary (ASIA)';
+  remembered: boolean;
+  region?: string;
+  accountId?: string;
+  arn?: string;
+  savedAt?: string;
 }
 
 export interface MetricCardData {
@@ -55,6 +71,9 @@ export interface CostInsight {
 }
 
 export interface DashboardOverview {
+  /** v3.2.1: false for a closed month (labels say "October 2026", no projection) */
+  isCurrentMonth?: boolean;
+  periodName?: string;
   currentMonthSpend: number;
   previousMonthSpend: number;
   spendChangePercent: number;
@@ -273,6 +292,8 @@ export interface MonthOption {
 }
 
 export interface Ec2InstanceInventoryItem {
+  /** v3.2.1: AWS account that owns the resource */
+  accountId?: string;
   instanceId: string;
   name: string;
   instanceType: string;
@@ -286,6 +307,12 @@ export interface Ec2InstanceInventoryItem {
   vpcId?: string;
   subnetId?: string;
   hourlyRate?: number;
+  /** v3.2.1: true when hourlyRate comes from what AWS billed (cost / instance-hours) */
+  hourlyRateIsBilled?: boolean;
+  /** v3.2.1: same figures as Department Bifurcation (direct + shared + tax) */
+  fullyLoadedCost?: number;
+  departmentName?: string;
+  costIsExact?: boolean;
   currentMonthCost?: number;
   estimatedMonthlyCost?: number;
   computeCost?: number;
@@ -294,7 +321,13 @@ export interface Ec2InstanceInventoryItem {
 }
 
 export interface S3BucketInventoryItem {
+  accountId?: string;
+  fullyLoadedCost?: number;
+  departmentName?: string;
+  costIsExact?: boolean;
   name: string;
+  /** v3.2.1: stored bytes per S3 storage type (CloudWatch BucketSizeBytes) */
+  sizeBytesByStorageType?: Record<string, number>;
   creationDate?: string;
   region?: string;
   tags?: Record<string, string>;
@@ -307,6 +340,7 @@ export interface S3BucketInventoryItem {
 }
 
 export interface RdsInstanceInventoryItem {
+  accountId?: string;
   dbInstanceIdentifier: string;
   engine: string;
   dbInstanceClass: string;
@@ -319,8 +353,29 @@ export interface RdsInstanceInventoryItem {
   estimatedMonthlyCost?: number;
 }
 
+export interface EbsVolumeInventoryItem {
+  volumeId: string;
+  accountId?: string;
+  region: string;
+  sizeGb: number;
+  volumeType: string;
+  state: string;
+  attachedInstanceId?: string;
+  tags?: Record<string, string>;
+}
+
 export interface ResourceInventorySummary {
   scannedAt: string;
+  /** v3.2.1: 'department-engine' when per-resource costs are the Department Bifurcation figures */
+  costSource?: string;
+  isCurrentMonth?: boolean;
+  /** v3.2.1: accounts whose resources were listed (connected account + linked roles) */
+  scannedAccounts?: string[];
+  linkedAccounts?: { accountId: string; ok: boolean; error?: string }[];
+  /** v3.2.1: parts of the scan that failed (e.g. S3 listing) */
+  scanErrors?: { accountId: string; part: string; reason: string }[];
+  /** v3.2.1: EBS volumes (size, type, attachment, tags) - used for exact / size-based EBS costs */
+  ebsVolumes?: EbsVolumeInventoryItem[];
   billingPeriod?: string;
   totalEc2Instances: number;
   runningEc2Instances: number;
@@ -367,6 +422,86 @@ export interface InvoiceReconciliation {
     isTax?: boolean;
     isCredit?: boolean;
   }[];
+  /** v3.2: Cost Explorer totals split by AWS record type (Usage, Tax, Credit, Refund, ...) */
+  costExplorer?: CostExplorerRecordTypeSummary;
+  /** v3.2: the official AWS invoice(s) for this billing period, from the AWS Invoicing API */
+  officialInvoice?: OfficialInvoiceSummary;
+  /** v3.2: component-by-component comparison of Cost Explorer vs the official invoice */
+  comparison?: InvoiceComparisonRow[];
+}
+
+export interface CostExplorerRecordTypeSummary {
+  currency: 'USD';
+  /** Usage, fees, Savings Plan / RI charges and support, before credits, discounts and tax */
+  charges: number;
+  /** Credits applied (negative number) */
+  credits: number;
+  /** Refunds (negative number) */
+  refunds: number;
+  /** Discounts such as EDP, bundled or private-rate discounts (negative number) */
+  discounts: number;
+  /** Tax charged by AWS (GST/VAT/sales tax) */
+  tax: number;
+  /** Net total = charges + credits + refunds + discounts + tax */
+  netTotal: number;
+  recordTypes: { recordType: string; amount: number; group: 'charges' | 'credits' | 'refunds' | 'discounts' | 'tax' }[];
+}
+
+export type InvoiceMatchStatus =
+  | 'matched'          // official invoice found and totals agree within tolerance
+  | 'variance'         // official invoice found but totals differ
+  | 'not-issued'       // billing period still open, AWS has not issued the invoice yet
+  | 'not-found'        // closed period but no invoice returned for this account
+  | 'unavailable'      // the Invoicing API could not be called (permission / region / network)
+  | 'demo';            // sample data
+
+export interface OfficialInvoiceDocument {
+  invoiceId: string;
+  invoiceType: string;         // INVOICE | CREDIT_MEMO
+  billingEntity: string;       // AWS | AWS_MARKETPLACE
+  invoicingEntity?: string;    // e.g. Amazon Web Services India Private Limited
+  issuedDate?: string;
+  dueDate?: string;
+  /** Amounts in the invoice's base (service) currency; CREDIT_MEMO amounts are negative */
+  currency: string;
+  totalBeforeTax: number;
+  tax: number;
+  total: number;
+  discounts: number;
+  /** Amounts in the payment / tax currency the customer pays in (e.g. INR for AISPL) */
+  paymentCurrency?: string;
+  paymentTotal?: number;
+  exchangeRate?: number;
+  /** v3.2.1: false for tax-invoice copies that repeat charges already on a payable invoice */
+  counted?: boolean;
+  /** v3.2.1: why a document is not counted (e.g. "Tax invoice for 2890419401") */
+  note?: string;
+}
+
+export interface OfficialInvoiceSummary {
+  status: InvoiceMatchStatus;
+  message: string;
+  currency?: string;
+  totalBeforeTax?: number;
+  tax?: number;
+  discounts?: number;
+  total?: number;
+  paymentCurrency?: string;
+  paymentTotal?: number;
+  invoices: OfficialInvoiceDocument[];
+  /** Absolute tolerance used for "matched" (in invoice currency) */
+  tolerance?: number;
+  /** Invoice total minus Cost Explorer net total (in invoice currency) */
+  variance?: number;
+}
+
+export interface InvoiceComparisonRow {
+  component: string;
+  costExplorer: number;
+  invoice: number | null;
+  variance: number | null;
+  currency: string;
+  note?: string;
 }
 
 // ==========================================
@@ -412,6 +547,30 @@ export interface ResourceCostItemTCO {
   nonTechnicalSummary: string;
   tags?: Record<string, string>;
   rawItem?: any;
+  /** v3.2.1: AWS service and account of the line */
+  serviceName?: string;
+  accountId?: string;
+  /** v3.2.1: shared costs traced / allocated to this line */
+  allocatedSharedNetwork?: number;
+  allocatedSharedPlatform?: number;
+  allocatedTax?: number;
+  /** direct + shared network + shared platform + tax */
+  fullyLoadedCost?: number;
+  sharedBreakdown?: { pool: string; kind: 'network' | 'platform' | 'tax'; amount: number; basis: string }[];
+  /** v3.2.1: the parts of the direct cost (e.g. instance hours, EBS volumes, public IPv4, data transfer) */
+  components?: ResourceCostComponent[];
+}
+
+export interface ResourceCostComponent {
+  service: string;
+  label: string;
+  amount: number;
+  computeCost: number;
+  storageCost: number;
+  networkingCost: number;
+  otherCost: number;
+  basis: string;
+  exact: boolean;
 }
  
 export interface DepartmentSharedNetworkAllocation {
@@ -442,6 +601,18 @@ export interface DepartmentCostSummary {
   resourceCount: number;
   resources: ResourceCostItemTCO[];
   sharedNetworkAllocations?: DepartmentSharedNetworkAllocation[];
+  allocatedSharedPlatformCost?: number; // Department's bifurcated share of shared platform & foundation baseline
+  fullyLoadedWithPlatformCost?: number; // directCost + allocatedSharedNetworkCost + allocatedSharedPlatformCost
+  sharedPlatformAllocations?: { serviceName: string; cost: number; percentage: number; basis: string }[];
+}
+
+export interface SharedPlatformDepartmentAllocation {
+  departmentId: string;
+  departmentName: string;
+  departmentColor: string;
+  allocatedCost: number;
+  allocatedPercentage: number;
+  allocationBasis: string;
 }
 
 export interface SharedPlatformServiceItem {
@@ -451,6 +622,7 @@ export interface SharedPlatformServiceItem {
   percentage: number;
   explanation: string;
   nonTechnicalGuide: string;
+  departmentAllocations?: SharedPlatformDepartmentAllocation[];
 }
 
 export interface SharedNetworkDepartmentAllocation {
@@ -481,11 +653,41 @@ export interface DepartmentBifurcationReport {
   totalDirectCost?: number;
   totalSharedNetworkCost?: number;
   totalSharedPlatform: number;
+  totalFullyLoadedAllocated?: number;
   taxesAndCredits: number;
-  reconciliationVariance: number; // Strictly 0.00
+  reconciliationVariance: number; // Remaining difference after the balancing adjustment
   isReconciled: boolean;
+  /** v3.1: gap between the bill total and the attributed sum BEFORE balancing (positive = unattributed spend). */
+  balancingAdjustment?: number;
+  /** v3.1: true when the figures are sample data, not the connected AWS account. */
+  isDemoMode?: boolean;
+  dataSource?: 'aws-cost-explorer' | 'demo';
+  /** v3.2: how direct costs were assigned: exact tags, inventory estimates, or sample data */
+  allocationMethod?: 'tags' | 'inventory-estimate' | 'demo';
+  /** v3.2: the cost allocation tag key used when allocationMethod is 'tags' */
+  allocationTagKey?: string;
+  /** v3.2: tax charged by AWS (included in the shared platform pool) */
+  taxAmount?: number;
+  /** v3.2: credits, refunds and discounts (negative; already netted into service amounts) */
+  creditsAmount?: number;
   departments: DepartmentCostSummary[];
   unallocatedResources: ResourceCostItemTCO[];
+  /** v3.2.1: shared costs carried by unallocated lines */
+  unallocatedSharedNetworkCost?: number;
+  unallocatedSharedPlatformCost?: number;
+  unallocatedFullyLoadedCost?: number;
+  sharedTracing?: {
+    taxTracedByAccount: boolean;
+    accountTaxRates: { accountId: string; rate: number }[];
+    publicIpv4Traced: number;
+    /** v3.2.1: spend priced exactly from cost allocation tags, and the tag keys used */
+    exactByTags?: number;
+    tagKeysUsed?: string[];
+    scannedAccounts: string[];
+    /** accounts with spend whose resources are not listed (no linked role) */
+    accountsWithoutInventory: string[];
+    scanErrors?: { accountId: string; part: string; reason: string }[];
+  };
   sharedPlatformServices: SharedPlatformServiceItem[];
   sharedNetworkTraceability?: SharedNetworkTraceItem[];
   availableDepartments: DepartmentDefinition[];
@@ -521,6 +723,8 @@ export interface WasteResourceItem {
 
 export interface WasteHunterReport {
   scannedAt: string;
+  /** v3.1: true when this is sample data rather than a live scan */
+  isDemoMode?: boolean;
   totalPotentialMonthlySavings: number;
   totalWasteItems: number;
   summaryByCategory: {
@@ -543,6 +747,13 @@ export interface ForecastPoint {
 }
 
 export interface CostForecastReport {
+  /** v3.2.1: What-If inputs from your own bill */
+  whatIf?: {
+    t3LargeMonthly: number;
+    t3LargeRateSource: string;
+    weekendSavingsMonthly: number;
+    weekendInstances: string[];
+  };
   billingPeriod: string;
   currentMonthSpend: number;
   daysElapsed: number;

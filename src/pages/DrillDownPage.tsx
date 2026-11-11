@@ -3,16 +3,12 @@ import {
   GitFork,
   ChevronRight,
   ChevronDown,
-  Layers,
-  HelpCircle,
-  TrendingUp,
-  TrendingDown,
-  Sparkles,
-  Info
+  Info,
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 import { fetchDrillDown } from '../api/client.js';
 import { DrillDownNode } from '../../shared/types.js';
-import { ExplainModal } from '../components/common/ExplainModal.js';
 import { useCurrency } from '../context/CurrencyContext.js';
 
 interface DrillDownPageProps {
@@ -23,11 +19,13 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
   const { formatCurrency } = useCurrency();
   const [tree, setTree] = useState<DrillDownNode | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set(['root-total', 'cat-compute']));
   const [selectedNode, setSelectedNode] = useState<DrillDownNode | null>(null);
 
-  useEffect(() => {
+  const loadData = () => {
     setLoading(true);
+    setError(null);
     fetchDrillDown(selectedMonth)
       .then((data) => {
         setTree(data);
@@ -38,9 +36,14 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
         setLoading(false);
       })
       .catch((err) => {
-        console.error(err);
+        console.error('Failed to load drill-down tree:', err);
+        setError(err.message || 'Failed to build progressive spending tree');
         setLoading(false);
       });
+  };
+
+  useEffect(() => {
+    loadData();
   }, [selectedMonth]);
 
   const toggleExpand = (key: string, e: React.MouseEvent) => {
@@ -75,6 +78,7 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
             {node.hasChildren ? (
               <button
                 onClick={(e) => toggleExpand(node.key, e)}
+                aria-label={isExpanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
                 className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
               >
                 {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
@@ -109,13 +113,32 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
     );
   };
 
-  if (loading || !tree) {
+  if (loading) {
     return (
-      <div className="p-12 text-center text-slate-400 animate-pulse">
-        Building progressive spending tree...
+      <div className="p-16 text-center space-y-3">
+        <RefreshCw className="w-6 h-6 animate-spin text-brand-500 mx-auto" />
+        <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">Building progressive spending tree...</p>
       </div>
     );
   }
+
+  if (error && !tree) {
+    return (
+      <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Failed to Build Spending Tree</h3>
+        <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+        <button
+          onClick={loadData}
+          className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!tree) return null;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">

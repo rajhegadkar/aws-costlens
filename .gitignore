@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-server/
 .env
 .env.local
 data/
@@ -11,3 +12,5 @@ thumbs.db
 
 # Local presentation documents (not committed to public repository)
 docs/PRESENTATION_GUIDE*.md
+sweep/
+sweep-monkey.json

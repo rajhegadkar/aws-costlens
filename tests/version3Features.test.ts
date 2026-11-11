@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { WasteHunterService } from '../server/aws/wasteHunterService.js';
-import { ForecastService } from '../server/aws/forecastService.js';
+import { ForecastService, projectMonthEnd } from '../server/aws/forecastService.js';
 import { DepartmentService } from '../server/aws/departmentService.js';
 import { SUPPORTED_CURRENCIES } from '../src/context/CurrencyContext.js';
 
@@ -49,12 +49,16 @@ describe('Version 3.0 Feature Suite', () => {
       expect(forecast.keyDrivers.length).toBeGreaterThan(0);
     });
 
-    it('should provide realistic mock forecast fallback', () => {
-      const mockForecast = ForecastService.getMockForecast();
-      expect(mockForecast.daysInMonth).toBe(30);
-      expect(mockForecast.currentMonthSpend).toBeGreaterThan(0);
-      expect(mockForecast.dailyPoints.length).toBe(30);
-      expect(mockForecast.confidenceInterval.min).toBeLessThan(mockForecast.confidenceInterval.max);
+    it('projects month-end from completed days with one shared formula (v3.2)', () => {
+      // 10 completed days, $100/day so far, last 7 days at $120/day, 30-day month
+      const p = projectMonthEnd({ monthToDate: 1000, completedDays: 10, daysInMonth: 30, recentCompletedDaily: [100, 100, 100, 120, 120, 120, 120, 120, 120, 120] });
+      expect(p.remainingDays).toBe(20);
+      expect(p.runRateDaily).toBe(114); // 0.7 * 120 + 0.3 * 100
+      expect(p.projectedMonthEnd).toBe(3280); // 1000 + 20 * 114
+      expect(p.min).toBeLessThan(p.projectedMonthEnd);
+      expect(p.max).toBeGreaterThan(p.projectedMonthEnd);
+      // a closed month needs no projection
+      expect(projectMonthEnd({ monthToDate: 500, completedDays: 31, daysInMonth: 31 }).projectedMonthEnd).toBe(500);
     });
   });
 

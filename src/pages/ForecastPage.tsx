@@ -1,16 +1,16 @@
 import React, { useState, useEffect } from 'react';
+import { APP_VERSION } from '../../shared/version.js';
 import {
   TrendingUp,
-  Sparkles,
   Calendar,
-  Layers,
   Sliders,
   DollarSign,
-  AlertCircle,
-  HelpCircle,
-  CheckCircle2,
   ArrowUpRight,
-  ArrowDownRight
+  ArrowDownRight,
+  AlertTriangle,
+  RefreshCw,
+  Sparkles,
+  Layers
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -29,11 +29,14 @@ import { useCurrency } from '../context/CurrencyContext.js';
 export const ForecastPage: React.FC = () => {
   const [forecast, setForecast] = useState<CostForecastReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [weekendSavingsScenario, setWeekendSavingsScenario] = useState(false);
   const [additionalServersScenario, setAdditionalServersScenario] = useState(0); // 0, 1, 2, 3
   const { formatCurrency, convertAmount, activeConfig } = useCurrency();
 
-  useEffect(() => {
+  const loadData = () => {
+    setLoading(true);
+    setError(null);
     fetchCostForecast()
       .then(data => {
         setForecast(data);
@@ -41,23 +44,48 @@ export const ForecastPage: React.FC = () => {
       })
       .catch(err => {
         console.error('Failed to load forecast:', err);
+        setError(err.message || 'Failed to calculate run-rate projections');
         setLoading(false);
       });
+  };
+
+  useEffect(() => {
+    loadData();
   }, []);
 
-  if (loading || !forecast) {
+  if (loading) {
     return (
-      <div className="p-12 text-center text-slate-400 space-y-3">
-        <div className="w-8 h-8 border-2 border-brand-500 border-t-transparent rounded-full animate-spin mx-auto" />
+      <div className="p-16 text-center text-slate-400 space-y-3">
+        <RefreshCw className="w-8 h-8 text-brand-500 animate-spin mx-auto" />
         <div className="text-sm font-semibold">Calculating run-rate projections and confidence intervals...</div>
       </div>
     );
   }
 
+  if (error && !forecast) {
+    return (
+      <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Failed to Generate Forecast</h3>
+        <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+        <button
+          onClick={loadData}
+          className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+        >
+          Retry Calculation
+        </button>
+      </div>
+    );
+  }
+
+  if (!forecast) return null;
+
   // Calculate Scenario Modifiers
+  const weekendSaving = forecast.whatIf?.weekendSavingsMonthly ?? 0;
+  const t3LargeMonthly = forecast.whatIf?.t3LargeMonthly ?? 60.74;
   const scenarioMonthlyDelta =
-    (weekendSavingsScenario ? -28.50 : 0) +
-    (additionalServersScenario * 32.40);
+    (weekendSavingsScenario ? -weekendSaving : 0) +
+    (additionalServersScenario * t3LargeMonthly);
 
   const adjustedProjectedTotal = Math.max(0, forecast.projectedMonthEnd + scenarioMonthlyDelta);
   const adjustedMin = Math.max(0, forecast.confidenceInterval.min + scenarioMonthlyDelta);
@@ -85,7 +113,7 @@ export const ForecastPage: React.FC = () => {
             Cost Forecasting & Projections
           </h1>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-600 text-white">
-            V3.0
+            v{APP_VERSION}
           </span>
         </div>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -232,7 +260,7 @@ export const ForecastPage: React.FC = () => {
       </div>
 
       {/* "What-If" Scenario Simulator */}
-      <div className="p-6 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-4">
+      <div className="p-6 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-4 print:hidden">
         <div className="flex items-center space-x-2">
           <Sliders className="w-5 h-5 text-brand-600" />
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -251,7 +279,9 @@ export const ForecastPage: React.FC = () => {
                 Turn Off Staging / QA On Weekends
               </div>
               <div className="text-[11px] text-slate-400">
-                Saves ~64 hours of compute per instance each weekend
+                {forecast.whatIf && forecast.whatIf.weekendInstances.length > 0
+                  ? `Stops ${forecast.whatIf.weekendInstances.length} staging/QA/dev machine(s) Fri 20:00 – Mon 08:00 (60 h): ${forecast.whatIf.weekendInstances.slice(0, 3).join(', ')}${forecast.whatIf.weekendInstances.length > 3 ? '…' : ''}`
+                  : 'No running machine named or tagged staging / QA / dev / test was found'}
               </div>
             </div>
             <button
@@ -262,7 +292,7 @@ export const ForecastPage: React.FC = () => {
                   : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
               }`}
             >
-              {weekendSavingsScenario ? '✓ Applied (-$28.50)' : 'Apply Scenario'}
+              {weekendSavingsScenario ? `✓ Applied (-${formatCurrency(weekendSaving)})` : 'Apply Scenario'}
             </button>
           </div>
 
@@ -273,12 +303,13 @@ export const ForecastPage: React.FC = () => {
                 Simulate Adding New Workloads
               </div>
               <div className="text-[11px] text-slate-400">
-                Each t3.large adds approx. +$32.40/mo
+                Each t3.large adds approx. +{formatCurrency(t3LargeMonthly)}/mo{forecast.whatIf ? ` (${forecast.whatIf.t3LargeRateSource})` : ''}
               </div>
             </div>
             <div className="flex items-center space-x-2">
               <button
                 onClick={() => setAdditionalServersScenario(Math.max(0, additionalServersScenario - 1))}
+                aria-label="Decrease additional servers count"
                 className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
               >
                 -
@@ -288,6 +319,7 @@ export const ForecastPage: React.FC = () => {
               </span>
               <button
                 onClick={() => setAdditionalServersScenario(Math.min(5, additionalServersScenario + 1))}
+                aria-label="Increase additional servers count"
                 className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
               >
                 +

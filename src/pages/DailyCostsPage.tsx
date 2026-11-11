@@ -22,10 +22,18 @@ import { useCurrency } from '../context/CurrencyContext.js';
 
 interface DailyCostsPageProps {
   dailySummary: DailyCostSummary;
+  /** v3.2.1: the selected month (YYYY-MM); a closed month shows month figures, not today/yesterday */
+  selectedMonth?: string;
 }
 
-export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) => {
+export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary, selectedMonth }) => {
   const { formatCurrency, convertAmount, activeConfig } = useCurrency();
+  const now = new Date();
+  const currentKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const isClosed = !!selectedMonth && selectedMonth !== 'current' && selectedMonth !== currentKey;
+  const monthPoints = isClosed ? (dailySummary.dailyPoints || []).filter(p => p.date.startsWith(selectedMonth!)) : [];
+  const monthTotal = monthPoints.reduce((a, p) => a + p.amount, 0);
+  const lastDay = monthPoints[monthPoints.length - 1];
 
   const convertedPoints = (dailySummary.dailyPoints || []).map((pt) => ({
     ...pt,
@@ -45,18 +53,37 @@ export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) 
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard
-          title="Today's Estimated Spend"
-          value={formatCurrency(dailySummary.todayCost)}
-          subtitle="Estimated run-rate for today"
-          icon={<DollarSign className="w-5 h-5 text-brand-500" />}
-        />
-        <MetricCard
-          title="Yesterday's Total"
-          value={formatCurrency(dailySummary.yesterdayCost)}
-          subtitle="Finalized billed cost for yesterday"
-          icon={<Clock className="w-5 h-5 text-indigo-500" />}
-        />
+        {isClosed ? (
+          <>
+            <MetricCard
+              title="Month total"
+              value={formatCurrency(monthTotal)}
+              subtitle={`${monthPoints.length} days, sum of daily costs`}
+              icon={<DollarSign className="w-5 h-5 text-brand-500" />}
+            />
+            <MetricCard
+              title="Last day of the month"
+              value={formatCurrency(lastDay?.amount ?? 0)}
+              subtitle={lastDay ? lastDay.date : 'No data'}
+              icon={<Clock className="w-5 h-5 text-indigo-500" />}
+            />
+          </>
+        ) : (
+          <>
+            <MetricCard
+              title="Today So Far"
+              value={formatCurrency(dailySummary.todayCost)}
+              subtitle="Partial: AWS adds today's charges during the day"
+              icon={<DollarSign className="w-5 h-5 text-brand-500" />}
+            />
+            <MetricCard
+              title="Yesterday's Total"
+              value={formatCurrency(dailySummary.yesterdayCost)}
+              subtitle="Finalized billed cost for yesterday"
+              icon={<Clock className="w-5 h-5 text-indigo-500" />}
+            />
+          </>
+        )}
         <MetricCard
           title="7-Day Moving Average"
           value={formatCurrency(dailySummary.sevenDayAverage)}
@@ -76,13 +103,13 @@ export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) 
         <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 flex items-center justify-between">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
-              Highest Spending Day (Last 30 Days)
+              Highest Spending Day ({isClosed ? 'in this period' : 'Last 30 Days'})
             </div>
             <div className="text-xl font-black text-rose-950 dark:text-rose-200 mt-0.5">
-              {formatCurrency(dailySummary.highestDay.amount)}
+              {dailySummary.highestDay ? formatCurrency(dailySummary.highestDay.amount) : formatCurrency(0)}
             </div>
             <div className="text-xs text-rose-700/80 dark:text-rose-400">
-              Occurred on: {dailySummary.highestDay.date}
+              Occurred on: {dailySummary.highestDay?.date || 'N/A'}
             </div>
           </div>
           <div className="p-2.5 rounded-xl bg-rose-200/50 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300">
@@ -93,13 +120,13 @@ export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) 
         <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 flex items-center justify-between">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              Lowest Spending Day (Last 30 Days)
+              Lowest Spending Day ({isClosed ? 'in this period' : 'Last 30 Days'})
             </div>
             <div className="text-xl font-black text-emerald-950 dark:text-emerald-200 mt-0.5">
-              {formatCurrency(dailySummary.lowestDay.amount)}
+              {dailySummary.lowestDay ? formatCurrency(dailySummary.lowestDay.amount) : formatCurrency(0)}
             </div>
             <div className="text-xs text-emerald-700/80 dark:text-emerald-400">
-              Occurred on: {dailySummary.lowestDay.date}
+              Occurred on: {dailySummary.lowestDay?.date || 'N/A'}
             </div>
           </div>
           <div className="p-2.5 rounded-xl bg-emerald-200/50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
@@ -112,7 +139,7 @@ export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) 
       <div className="p-6 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-4">
         <div>
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
-            Daily Cost History (Last 30 Days)
+            Daily Cost History ({isClosed ? 'selected month' : 'Last 30 Days'})
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Bar height represents total AWS spending for each individual calendar day.
@@ -154,7 +181,7 @@ export const DailyCostsPage: React.FC<DailyCostsPageProps> = ({ dailySummary }) 
                       </div>
                       {item.isToday && (
                         <span className="mt-1 inline-block text-[10px] text-amber-400 font-bold uppercase">
-                          (Today's estimated run-rate)
+                          (today, so far)
                         </span>
                       )}
                     </div>

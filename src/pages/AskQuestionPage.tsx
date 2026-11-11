@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { executeSearch } from '../api/client.js';
 import { DashboardOverview, ServiceCostItem } from '../../shared/types.js';
+import { useCurrency } from '../context/CurrencyContext.js';
 
 interface AskQuestionPageProps {
   onNavigate: (page: string, params?: Record<string, string>) => void;
@@ -175,6 +176,7 @@ export const AskQuestionPage: React.FC<AskQuestionPageProps> = ({
   overview,
   services = []
 }) => {
+  const { formatCurrency } = useCurrency();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('all');
 
@@ -199,38 +201,38 @@ export const AskQuestionPage: React.FC<AskQuestionPageProps> = ({
       if (item.id === 'bill-change') {
         return {
           ...item,
-          keyMetricValue: `${sign}$${Math.abs(diff).toFixed(2)} (${sign}${Math.abs(overview.spendChangePercent).toFixed(1)}%)`,
-          shortSummary: `Total spend for the selected period is $${overview.currentMonthSpend.toFixed(2)} vs $${overview.previousMonthSpend.toFixed(2)} in the prior month (${sign}${Math.abs(overview.spendChangePercent).toFixed(1)}%).`
+          keyMetricValue: `${sign}${formatCurrency(Math.abs(diff))} (${sign}${Math.abs(overview.spendChangePercent).toFixed(1)}%)`,
+          shortSummary: `Total spend for the selected period is ${formatCurrency(overview.currentMonthSpend)} vs ${formatCurrency(overview.previousMonthSpend)} in the prior month (${sign}${Math.abs(overview.spendChangePercent).toFixed(1)}%).`
         };
       }
       if (item.id === 'ec2-spend' && ec2Total > 0) {
         return {
           ...item,
-          keyMetricValue: `$${ec2Total.toFixed(2)} / period`
+          keyMetricValue: `${formatCurrency(ec2Total)} / period`
         };
       }
       if (item.id === 'storage-breakdown' && storageTotal > 0) {
         return {
           ...item,
-          keyMetricValue: `$${storageTotal.toFixed(2)} / period`
+          keyMetricValue: `${formatCurrency(storageTotal)} / period`
         };
       }
       if (item.id === 'ai-bedrock') {
         return {
           ...item,
-          keyMetricValue: `$${aiTotal.toFixed(2)} / period`
+          keyMetricValue: `${formatCurrency(aiTotal)} / period`
         };
       }
       if (item.id === 'top-region' && overview.topRegion) {
         return {
           ...item,
           keyMetricLabel: `Top Region: ${overview.topRegion.name}`,
-          keyMetricValue: `${overview.topRegion.percentage}% ($${overview.topRegion.amount.toFixed(2)})`
+          keyMetricValue: `${overview.topRegion.percentage}% (${formatCurrency(overview.topRegion.amount)})`
         };
       }
       return item;
     });
-  }, [overview, services]);
+  }, [overview, services, formatCurrency]);
 
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_KNOWLEDGE_BASE[0].id);
   const currentAnswer = React.useMemo(
@@ -316,7 +318,7 @@ export const AskQuestionPage: React.FC<AskQuestionPageProps> = ({
       </div>
 
       {/* Prominent Question Input Bar */}
-      <form onSubmit={handleCustomSearch} className="relative">
+      <form onSubmit={handleCustomSearch} className="relative print:hidden">
         <div className="relative flex items-center shadow-lg rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden focus-within:ring-2 focus-within:ring-orange-500/50 focus-within:border-orange-500 transition-all">
           <Search className="w-5 h-5 text-slate-400 dark:text-slate-500 ml-4 shrink-0" />
           <input
@@ -420,7 +422,7 @@ export const AskQuestionPage: React.FC<AskQuestionPageProps> = ({
       )}
 
       {/* Category Pills Filter (Mobile Scrollable) */}
-      <div className="space-y-3">
+      <div className="space-y-3 print:hidden">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
             Browse by Topic

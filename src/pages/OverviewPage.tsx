@@ -99,15 +99,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             AWS Spend Overview
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Real-time, plain-English breakdown of your AWS cloud billing ({activeConfig.label}).
+            Plain-English breakdown of your AWS bill from Cost Explorer ({activeConfig.label}).
           </p>
         </div>
         <button
           onClick={() => onNavigate('departments')}
-          className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-white font-black text-xs hover:from-orange-600 hover:to-amber-600 transition-all shadow-md shadow-orange-500/20 shrink-0 self-start sm:self-auto"
+          className="print:hidden flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-white font-black text-xs hover:from-orange-600 hover:to-amber-600 transition-all shadow-md shadow-orange-500/20 shrink-0 self-start sm:self-auto"
         >
           <Building2 className="w-3.5 h-3.5" />
-          <span>V2 Department Bifurcation & TCO</span>
+          <span>Department Costs & TCO</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
@@ -154,23 +154,27 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Current Month */}
         <MetricCard
-          title="Current Month Spend"
+          title={overview.isCurrentMonth === false ? `${overview.periodName || 'Month'} spend` : 'Spend this month so far'}
           value={formatCurrency(overview.currentMonthSpend)}
-          subtitle={`Previous month: ${formatCurrency(overview.previousMonthSpend)}`}
+          subtitle={`${overview.isCurrentMonth === false ? 'Previous month' : 'Same period last month'}: ${formatCurrency(overview.previousMonthSpend)}`}
           changePercent={overview.spendChangePercent}
           changeDirection={overview.spendChangePercent > 0 ? 'up' : 'down'}
           invertChangeColor={true}
-          tooltip="Total amount invoiced for the current billing cycle converted to your active currency"
+          tooltip="Net cost from AWS Cost Explorer for this period (credits and tax included). The current month covers completed days only."
           icon={<DollarSign className="w-5 h-5 text-brand-500" />}
         />
 
         {/* Card 2: Projected Month-End */}
         <MetricCard
-          title="Projected Month-End"
-          value={formatCurrency(overview.projectedMonthEnd, 0)}
-          subtitle={`Expected range: ${formatCurrency(overview.projectedRange.min, 0)} – ${formatCurrency(overview.projectedRange.max, 0)}`}
-          badgeText="Estimate"
-          badgeColor="amber"
+          title={overview.isCurrentMonth === false ? 'Final month total' : 'Projected Month-End'}
+          value={formatCurrency(overview.projectedMonthEnd, overview.isCurrentMonth === false ? 2 : 0)}
+          subtitle={
+            overview.isCurrentMonth === false
+              ? 'Month closed: this is the Cost Explorer total, not a projection'
+              : `Expected range: ${formatCurrency(overview.projectedRange.min, 0)} – ${formatCurrency(overview.projectedRange.max, 0)}`
+          }
+          badgeText={overview.isCurrentMonth === false ? 'Final' : 'Estimate'}
+          badgeColor={overview.isCurrentMonth === false ? 'emerald' : 'amber'}
           tooltip="Estimated month-end bill based on your daily run-rate and historical spending patterns"
           icon={<TrendingUp className="w-5 h-5 text-amber-500" />}
         />
@@ -179,7 +183,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <MetricCard
           title="Average Daily Spend"
           value={formatCurrency(overview.avgDailySpend)}
-          subtitle={`Today's estimated run-rate: ${formatCurrency(overview.todayEstimated)}`}
+          subtitle="Per completed day in this period"
           tooltip="Average spend per day in the current billing period"
           icon={<Calendar className="w-5 h-5 text-indigo-500" />}
         />
@@ -275,7 +279,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* FinOps Q&A Quick Access Helper Card */}
-      <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-orange-500/10 via-amber-500/5 to-orange-500/5 dark:from-orange-950/40 dark:via-amber-950/30 dark:to-slate-800/90 border border-orange-200/80 dark:border-orange-900/50 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
+      <div className="print:hidden p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-orange-500/10 via-amber-500/5 to-orange-500/5 dark:from-orange-950/40 dark:via-amber-950/30 dark:to-slate-800/90 border border-orange-200/80 dark:border-orange-900/50 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
         <div className="flex items-center space-x-3">
           <div className="p-2.5 rounded-2xl bg-orange-500 text-white shadow-md shadow-orange-500/20 shrink-0">
             <Sparkles className="w-5 h-5 animate-pulse" />
@@ -411,7 +415,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </div>
           <button
             onClick={() => onNavigate('services')}
-            className="flex items-center space-x-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:text-brand-700 hover:underline"
+            className="flex items-center space-x-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:text-brand-700 hover:underline print:hidden"
           >
             <span>View All Services</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -427,11 +431,18 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <th className="py-3 px-3 text-right">Current Month</th>
                 <th className="py-3 px-3 text-right">MoM Change</th>
                 <th className="py-3 px-3 text-right">% of Total</th>
-                <th className="py-3 px-3 text-center">Action</th>
+                <th className="py-3 px-3 text-center print:hidden">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-              {services.slice(0, 5).map((s) => {
+              {services.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-12 text-center text-slate-400 dark:text-slate-500 font-medium">
+                    No active AWS services recorded for this billing period
+                  </td>
+                </tr>
+              ) : (
+                services.slice(0, 5).map((s) => {
                 const isPositive = s.changeAmount > 0;
                 return (
                   <tr
@@ -469,7 +480,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     <td className="py-3.5 px-3 text-right font-bold text-slate-700 dark:text-slate-300">
                       {s.percentOfTotal}%
                     </td>
-                    <td className="py-3.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+                    <td className="py-3.5 px-3 text-center print:hidden" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() =>
                           setExplainModal({
@@ -487,7 +498,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     </td>
                   </tr>
                 );
-              })}
+              }))}
             </tbody>
           </table>
         </div>

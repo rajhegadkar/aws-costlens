@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { APP_VERSION } from '../../../shared/version.js';
 import {
   RefreshCw,
   Sun,
@@ -63,7 +64,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showRoleMenu, setShowRoleMenu] = useState(false);
   const actionsContainerRef = useRef<HTMLDivElement>(null);
 
-  const { currency, setCurrency, includeTax, setIncludeTax, activeConfig, availableCurrencies } = useCurrency();
+  const { currency, setCurrency, includeTax, setIncludeTax, activeConfig, availableCurrencies, ratesAsOf } = useCurrency();
   const { role, setRole, activeRoleDef, availableRoles } = useRole();
 
   useEffect(() => {
@@ -141,7 +142,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   AWS Cost<span className="text-orange-500 font-black">Lens</span>
                 </span>
                 <span className="px-1.5 py-0.2 rounded-md bg-gradient-to-r from-orange-500 to-amber-500 text-white font-black text-[9px] uppercase tracking-wider">
-                  v3.0
+                  v{APP_VERSION}
                 </span>
               </div>
               <span className="block text-[10px] font-semibold tracking-wider uppercase text-slate-400">
@@ -150,13 +151,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
 
-          <div className="hidden xl:block">
+          <div className="hidden 2xl:block">
             <ReadOnlyBadge />
           </div>
         </div>
 
         {/* Center: Clean Month Selector with comfortable breathing room */}
-        <div className="flex items-center justify-center flex-1 min-w-0 px-1 sm:px-3">
+        <div className="flex items-center justify-start sm:justify-center flex-1 min-w-0 px-1 sm:px-3">
           <MonthSelector
             availableMonths={availableMonths}
             selectedMonth={selectedMonth}
@@ -177,22 +178,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               {authStatus?.isDemoMode ? (
                 <>
-                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
-                  <span className="hidden sm:inline">Demo Mode</span>
-                  <span className="sm:hidden text-[10px]">Demo</span>
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  <span className="hidden lg:inline">Demo Mode</span>
                 </>
               ) : authStatus?.isAuthenticated ? (
                 <>
                   <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span className="truncate max-w-[90px] sm:max-w-[130px]">
+                  <span className="hidden lg:inline truncate max-w-[130px]">
                     {authStatus.accountId ? `Acct: ${authStatus.accountId}` : authStatus.profile || 'Connected'}
                   </span>
                 </>
               ) : (
                 <>
                   <span className="w-2 h-2 rounded-full bg-rose-500" />
-                  <span className="hidden sm:inline">No AWS Key</span>
-                  <span className="sm:hidden text-[10px]">Offline</span>
+                  <span className="hidden lg:inline">No AWS Key</span>
                 </>
               )}
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -317,6 +316,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
 
                 {currency !== 'USD' && (
+                  <div className="px-3 pb-1 text-[10px] text-slate-400">
+                    1 USD = {activeConfig.rateToUsd} {activeConfig.code} (rates as of {ratesAsOf}; set FX_RATES in .env)
+                  </div>
+                )}
+                {currency !== 'USD' && (
                   <div className="pt-2 mt-1 border-t border-slate-100 dark:border-slate-700 px-3 py-1">
                     <label className="flex items-center space-x-2 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300">
                       <input
@@ -333,8 +337,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
 
-          {/* RBAC Role Switcher Dropdown */}
-          <div className="relative">
+          {/* View-mode (persona) switcher - UI filter only, not server-side access control */}
+          <div className="relative hidden xl:block">
             <button
               onClick={() => {
                 setShowRoleMenu(!showRoleMenu);
@@ -343,7 +347,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 setShowUserMenu(false);
               }}
               className="flex items-center space-x-1 sm:space-x-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold border border-slate-200/80 dark:border-slate-700 transition-all"
-              title="Switch Active Persona / View Role"
+              title="Switch view preset (not access control)"
             >
               <span className="hidden lg:inline text-slate-400 font-normal">Role:</span>
               <span className="font-bold truncate max-w-[85px] sm:max-w-[120px]">{activeRoleDef.label.split(' ')[0]}</span>
@@ -354,6 +358,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="absolute right-0 top-full mt-2 w-64 p-2 bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 animate-in fade-in zoom-in-95 duration-150">
                 <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-slate-700">
                   Switch Active View Mode
+                  <div className="mt-0.5 normal-case font-normal tracking-normal text-[10px] text-slate-400">
+                    Menu presets only, not access control. Everyone signs in with the same admin account.
+                  </div>
                 </div>
                 <div className="py-1 space-y-1">
                   {availableRoles.map((r) => (
@@ -383,10 +390,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
 
-          {/* Theme Toggle */}
+          {/* Theme Toggle (moves into the user menu on small screens) */}
           <button
             onClick={() => setDarkMode(!darkMode)}
-            className="p-1.5 sm:p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 transition-colors"
+            aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="hidden sm:inline-flex p-1.5 sm:p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 transition-colors"
             title="Toggle Dark / Light theme"
           >
             {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
@@ -421,6 +429,32 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
 
                 <div className="py-1">
+                  {/* Small screens: theme + view preset live here because the toolbar has no room */}
+                  <button
+                    onClick={() => setDarkMode(!darkMode)}
+                    className="sm:hidden w-full flex items-center space-x-2 px-3 py-2 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-400" />}
+                    <span>{darkMode ? 'Light theme' : 'Dark theme'}</span>
+                  </button>
+                  <div className="xl:hidden px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">View preset</div>
+                  <div className="xl:hidden px-1 pb-1 space-y-0.5">
+                    {availableRoles.map(r => (
+                      <button
+                        key={r.id}
+                        onClick={() => {
+                          setRole(r.id);
+                          setShowUserMenu(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs ${
+                          role === r.id ? 'bg-slate-100 dark:bg-slate-800 font-bold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>{r.label}</span>
+                        {role === r.id && <CheckCircle2 className="w-3.5 h-3.5 text-orange-500" />}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     onClick={() => {
                       setShowUserMenu(false);

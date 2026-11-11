@@ -45,6 +45,9 @@ interface CurrencyContextType {
   formatCurrency: (amountInUsd: number, decimals?: number) => string;
   convertAmount: (amountInUsd: number) => number;
   availableCurrencies: CurrencyConfig[];
+  /** v3.1: date and origin of the conversion rates in use */
+  ratesAsOf: string;
+  ratesSource: string;
 }
 
 const CurrencyContext = createContext<CurrencyContextType | null>(null);
@@ -71,7 +74,33 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     localStorage.setItem('aws_costlens_currency_tax', String(val));
   };
 
-  const activeConfig = SUPPORTED_CURRENCIES[currency];
+  // v3.1: rates come from the server (FX_RATES in .env) instead of being frozen in the bundle
+  const [rates, setRates] = useState<Record<string, number> | null>(null);
+  const [ratesAsOf, setRatesAsOf] = useState<string>('built-in default');
+  const [ratesSource, setRatesSource] = useState<string>('built-in default');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/config/fx')
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (cancelled || !data || typeof data.rates !== 'object') return;
+        setRates(data.rates);
+        setRatesAsOf(String(data.asOf || 'unspecified'));
+        setRatesSource(String(data.source || 'server'));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const withRate = (cfg: CurrencyConfig): CurrencyConfig => {
+    const r = rates?.[cfg.code];
+    return typeof r === 'number' && Number.isFinite(r) && r > 0 ? { ...cfg, rateToUsd: r } : cfg;
+  };
+
+  const activeConfig = withRate(SUPPORTED_CURRENCIES[currency]);
 
   const convertAmount = (amountInUsd: number): number => {
     if (!Number.isFinite(amountInUsd)) return 0;
@@ -85,11 +114,13 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const formatCurrency = (amountInUsd: number, decimals = 2): string => {
     if (!Number.isFinite(amountInUsd)) return `${activeConfig.symbol}0.00`;
     const converted = convertAmount(amountInUsd);
-    const formattedNum = converted.toLocaleString('en-US', {
+    const formattedNum = Math.abs(converted).toLocaleString('en-US', {
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals
     });
-    return `${activeConfig.symbol}${formattedNum}`;
+    // v3.2: credits show as −$55.00, not $-55.00
+    const negative = converted < 0 && formattedNum.replace(/[0.,]/g, '') !== '';
+    return `${negative ? '−' : ''}${activeConfig.symbol}${formattedNum}`;
   };
 
   return (
@@ -102,7 +133,9 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         activeConfig,
         formatCurrency,
         convertAmount,
-        availableCurrencies: Object.values(SUPPORTED_CURRENCIES)
+        availableCurrencies: Object.values(SUPPORTED_CURRENCIES).map(withRate),
+        ratesAsOf,
+        ratesSource
       }}
     >
       {children}
@@ -122,7 +155,9 @@ export function useCurrency(): CurrencyContextType {
       activeConfig: SUPPORTED_CURRENCIES.USD,
       formatCurrency: (n) => `$${(n || 0).toFixed(2)}`,
       convertAmount: (n) => n || 0,
-      availableCurrencies: Object.values(SUPPORTED_CURRENCIES)
+      availableCurrencies: Object.values(SUPPORTED_CURRENCIES),
+      ratesAsOf: 'built-in default',
+      ratesSource: 'built-in default'
     };
   }
   return ctx;

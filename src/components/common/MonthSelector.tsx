@@ -53,7 +53,12 @@ export const MonthSelector: React.FC<MonthSelectorProps> = ({
         aria-expanded={isOpen}
       >
         <Calendar className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
-        <span className="truncate max-w-[150px] sm:max-w-[200px]">
+        <span className="sm:hidden whitespace-nowrap">
+          {currentOption
+            ? new Date(`${currentOption.value}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+            : 'Month'}
+        </span>
+        <span className="hidden sm:inline truncate max-w-[150px] lg:max-w-[210px]">
           {currentOption ? currentOption.label : 'Select Month'}
         </span>
         <ChevronDown

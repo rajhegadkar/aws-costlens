@@ -117,14 +117,14 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
           {onNavigate && (
             <button
               onClick={() => onNavigate('departments')}
               className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs transition-all shadow-sm"
             >
               <Building2 className="w-3.5 h-3.5" />
-              <span>V2 Department Allocation</span>
+              <span>Department Allocation</span>
             </button>
           )}
 
@@ -168,7 +168,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                 {inventory.runningEc2Instances} Active
               </div>
               <div className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5 font-medium">
-                ~{formatCurrency(inventory.totalEc2EstimatedMonthlyCost ?? 0)}/mo projected burn
+                ~{formatCurrency(inventory.totalEc2EstimatedMonthlyCost ?? 0)}/mo at current run-rate
               </div>
             </div>
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400">
@@ -213,7 +213,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
       )}
 
       {/* Tabs, Sort Controls & Search */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
+      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 print:hidden">
         <div className="flex items-center space-x-2 flex-wrap gap-y-2">
           <button
             onClick={() => setActiveTab('ec2')}
@@ -271,6 +271,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                 <select
                   value={ec2SortBy}
                   onChange={(e) => setEc2SortBy(e.target.value as any)}
+                  aria-label="Sort EC2 instances by"
                   className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
                 >
                   <option value="cost-desc" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Highest Cost</option>
@@ -287,6 +288,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
               <select
                 value={s3SortBy}
                 onChange={(e) => setS3SortBy(e.target.value as any)}
+                aria-label="Sort S3 buckets by"
                 className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="cost-desc" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Highest Billing</option>
@@ -302,6 +304,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search cloud resources"
               placeholder={
                 activeTab === 's3'
                   ? 'Search bucket name or storage tier...'
@@ -377,15 +380,20 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                         <div className="flex items-center justify-between">
                           <div>
                             <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 dark:text-orange-300 block">
-                              Current Billing (MTD)
+                              {inventory?.isCurrentMonth === false ? 'Cost this period (direct)' : 'Cost this month so far (direct)'}
                             </span>
                             <span className="text-lg font-black text-slate-900 dark:text-white">
                               {formatCurrency(currentCost)}
                             </span>
+                            {inst.fullyLoadedCost !== undefined && (
+                              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                                {formatCurrency(inst.fullyLoadedCost)} fully loaded{inst.departmentName ? ` · ${inst.departmentName}` : ''}{inst.costIsExact ? ' · exact' : ''}
+                              </span>
+                            )}
                           </div>
                           <div className="text-right">
                             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                              30-Day Run-Rate
+                              Monthly run-rate
                             </span>
                             <span className="text-sm font-extrabold text-slate-700 dark:text-slate-200">
                               ~{formatCurrency(monthlyRunRate)}/mo
@@ -397,7 +405,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                             {inst.costBreakdown || 'Reconciled Compute + EBS/IPv4'}
                           </span>
                           <span className="font-mono font-semibold text-slate-500 dark:text-slate-400 shrink-0 ml-2">
-                            {isRunning ? `${formatCurrency(hourlyRate, 4)}/hr` : `${formatCurrency(0)}/hr`}
+                            {isRunning ? `${formatCurrency(hourlyRate, 4)}/hr${inst.hourlyRateIsBilled ? ' billed' : ' list'}` : `${formatCurrency(0)}/hr`}
                           </span>
                         </div>
                       </div>
@@ -575,7 +583,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                       {filteredS3.reduce((s, b) => s + (b.estimatedSizeGb || 0), 0).toFixed(1)} GB
                     </td>
                     <td colSpan={2} className="py-3.5 px-4 text-slate-500">
-                      100% reconciled with AWS Cost Explorer S3 service total
+                      Allocated from the AWS Cost Explorer S3 service total
                     </td>
                   </tr>
                 </tfoot>

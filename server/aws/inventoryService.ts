@@ -1,15 +1,20 @@
-import { DescribeInstancesCommand } from '@aws-sdk/client-ec2';
-import { ListBucketsCommand } from '@aws-sdk/client-s3';
-import { DescribeDBInstancesCommand } from '@aws-sdk/client-rds';
+import { EC2Client, DescribeInstancesCommand, DescribeVolumesCommand, DescribeRegionsCommand } from '@aws-sdk/client-ec2';
+import { S3Client, ListBucketsCommand, GetBucketTaggingCommand, GetBucketLocationCommand } from '@aws-sdk/client-s3';
+import { RDSClient, DescribeDBInstancesCommand } from '@aws-sdk/client-rds';
+import { getLinkedRoles, linkedClientConfig } from './linkedAccounts.js';
 import { LookupEventsCommand } from '@aws-sdk/client-cloudtrail';
+import { CloudWatchClient, ListMetricsCommand, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import {
   getEc2Client,
   getRdsClient,
   getS3Client,
   getCloudTrailClient,
-  getCurrentRegion
+  getCurrentRegion,
+  getClientConfig
 } from './awsClients.js';
 import { CostExplorerService, isDemoModeEnabled } from './costExplorerService.js';
+import { LiveDataUnavailableError } from '../http.js';
+import { DemoLedger } from './demoLedger.js';
 import { executeSafeReadOnlyOperation } from '../security/awsGuard.js';
 import { globalCache } from '../cache/fileCache.js';
 import { getFriendlyRegionName, AWS_REGIONS_DIRECTORY } from '../../shared/explanationDictionary.js';
@@ -18,7 +23,8 @@ import {
   Ec2InstanceInventoryItem,
   S3BucketInventoryItem,
   RdsInstanceInventoryItem,
-  CloudTrailActivityItem
+  CloudTrailActivityItem,
+  EbsVolumeInventoryItem
 } from '../../shared/types.js';
 
 export const ALL_STANDARD_AWS_REGIONS: string[] = Object.keys(AWS_REGIONS_DIRECTORY).filter(
@@ -71,17 +77,50 @@ const EC2_ON_DEMAND_HOURLY_USD: Record<string, number> = {
   'i4i.xlarge': 0.343
 };
 
-const REGION_USAGE_PREFIX: Record<string, string> = {
-  'ap-south-1': 'APS3',
-  'us-west-2': 'USW2',
-  'eu-north-1': 'EUN1',
-  'eu-west-1': 'EU',
+export const REGION_USAGE_PREFIX: Record<string, string> = {
+  'us-east-1': 'USE1',
   'us-east-2': 'USE2',
-  'us-east-1': 'USE1'
+  'us-west-1': 'USW1',
+  'us-west-2': 'USW2',
+  'ca-central-1': 'CAN1',
+  'sa-east-1': 'SAE1',
+  'eu-west-1': 'EU',
+  'eu-west-2': 'EUW2',
+  'eu-west-3': 'EUW3',
+  'eu-central-1': 'EUC1',
+  'eu-central-2': 'EUC2',
+  'eu-north-1': 'EUN1',
+  'eu-south-1': 'EUS1',
+  'ap-south-1': 'APS3',
+  'ap-south-2': 'APS5',
+  'ap-southeast-1': 'APS1',
+  'ap-southeast-2': 'APS2',
+  'ap-southeast-3': 'APS6',
+  'ap-northeast-1': 'APN1',
+  'ap-northeast-2': 'APN2',
+  'ap-northeast-3': 'APN3',
+  'ap-east-1': 'APE1',
+  'me-south-1': 'MES1',
+  'me-central-1': 'MEC1',
+  'af-south-1': 'AFS1'
 };
 
 function round2(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+
+function largestRemainderCents(amount: number, weights: number[]): number[] {
+  const cents = Math.round(amount * 100);
+  const raw = weights.map(w => w * cents);
+  const base = raw.map(Math.floor);
+  let left = cents - base.reduce((a, b) => a + b, 0);
+  const order = raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f);
+  for (const o of order) {
+    if (left <= 0) break;
+    base[o.i]++;
+    left--;
+  }
+  return base.map(c => c / 100);
 }
 
 function deterministicHash(str: string): number {
@@ -196,7 +235,10 @@ export class InventoryService {
       return this.getMockInventory(month);
     }
 
-    const cacheKey = 'inventory_summary_all';
+    // v3.2: cache per AWS account so switching keys/profiles never shows another account's resources
+    const authForKey = await CostExplorerService.getAuthStatus();
+    const linkedSig = getLinkedRoles().map(r => r.accountId).sort().join('-');
+    const cacheKey = `inventory_summary_${authForKey.accountId || 'unknown'}${linkedSig ? `_${linkedSig}` : ''}`;
     if (!forceRefresh) {
       const cached = globalCache.get<ResourceInventorySummary>(cacheKey, 15 * 60 * 1000); // 15 min TTL
       if (cached) {
@@ -223,113 +265,324 @@ export class InventoryService {
         .map(r => r.regionCode.toLowerCase())
         .filter(r => r && r !== 'noregion' && r !== 'global' && r !== 'unknown');
 
-      // Comprehensive multi-region discovery set: Current region + Active billing regions + All standard regions
+      // v3.2.3: only regions that are enabled for the account (DescribeRegions, cached for a day).
+      // Opt-in regions that are not enabled reject every request, which only produced noise.
+      const enabledKey = `enabled_regions_${auth.accountId || 'unknown'}`;
+      let enabled = globalCache.get<string[]>(enabledKey, 24 * 60 * 60 * 1000);
+      if (!enabled) {
+        try {
+          const res: any = await executeSafeReadOnlyOperation('DescribeRegions', () => getEc2Client(getCurrentRegion()).send(new DescribeRegionsCommand({})));
+          enabled = (res.Regions || []).map((r: any) => String(r.RegionName)).filter(Boolean);
+          if (enabled && enabled.length) globalCache.set(enabledKey, enabled);
+        } catch {
+          enabled = null;
+        }
+      }
+      const enabledSet = enabled && enabled.length ? new Set(enabled) : null;
       const regionsToScan = Array.from(new Set([
         getCurrentRegion(),
         ...billingRegions,
         ...ALL_STANDARD_AWS_REGIONS
-      ]));
+      ])).filter(r => !enabledSet || enabledSet.has(r));
 
       const timeoutMs = 6000;
-      const withTimeout = <T>(promise: Promise<T>): Promise<T> =>
+      const withTimeout = <T>(promise: Promise<T>, ms = timeoutMs): Promise<T> =>
         Promise.race([
           promise,
           new Promise<T>((_, reject) =>
-            setTimeout(() => reject(new Error('Regional scan timeout after 6s')), timeoutMs)
+            setTimeout(() => reject(new Error(`Scan timeout after ${Math.round(ms / 1000)}s`)), ms)
           )
         ]);
+      const scanErrors: { accountId: string; part: string; reason: string }[] = [];
 
-      // 1. Scan EC2 across all regions in parallel
-      const ec2RegionScans = regionsToScan.map(async (reg) => {
-        try {
-          const ec2Client = getEc2Client(reg);
-          const ec2Res = await withTimeout(
-            executeSafeReadOnlyOperation('DescribeInstances', async () => {
-              return await ec2Client.send(new DescribeInstancesCommand({}));
-            })
-          );
+      type Clients = {
+        ec2: (region: string) => Promise<EC2Client>;
+        rds: (region: string) => Promise<RDSClient>;
+        s3: (region?: string) => Promise<S3Client>;
+        cw: (region: string) => Promise<CloudWatchClient>;
+      };
+      const ebsVolumes: EbsVolumeInventoryItem[] = [];
 
-          const instances = ec2Res.Reservations?.flatMap(r => r.Instances || []) || [];
-          if (instances.length > 0) {
-            activeRegionsSet.add(reg);
-            for (const inst of instances) {
-              const tagsMap: Record<string, string> = {};
-              for (const t of inst.Tags || []) {
-                if (t.Key && t.Value) tagsMap[t.Key] = t.Value;
+      // v3.2.1: the same read-only scan runs for the connected account and for every linked role
+      const scanAccount = async (accountId: string, clients: Clients) => {
+        const ec2RegionScans = regionsToScan.map(async (reg) => {
+          try {
+            const ec2Client = await clients.ec2(reg);
+            const ec2Res = await withTimeout(
+              executeSafeReadOnlyOperation('DescribeInstances', async () => {
+                return await ec2Client.send(new DescribeInstancesCommand({}));
+              })
+            );
+            const instances = ec2Res.Reservations?.flatMap(r => r.Instances || []) || [];
+            if (instances.length > 0) {
+              activeRegionsSet.add(reg);
+              for (const inst of instances) {
+                const tagsMap: Record<string, string> = {};
+                for (const t of inst.Tags || []) {
+                  if (t.Key && t.Value) tagsMap[t.Key] = t.Value;
+                }
+                ec2Instances.push({
+                  instanceId: inst.InstanceId || 'unknown',
+                  name: tagsMap['Name'] || '(unnamed machine)',
+                  instanceType: inst.InstanceType || 'unknown',
+                  state: (inst.State?.Name as any) || 'unknown',
+                  region: reg,
+                  regionName: getFriendlyRegionName(reg),
+                  privateIp: inst.PrivateIpAddress,
+                  publicIp: inst.PublicIpAddress,
+                  launchTime: inst.LaunchTime ? new Date(inst.LaunchTime).toISOString() : undefined,
+                  tags: tagsMap,
+                  vpcId: inst.VpcId,
+                  subnetId: inst.SubnetId,
+                  accountId
+                });
               }
-              const nameTag = tagsMap['Name'] || '(unnamed machine)';
+            }
+          } catch {
+            // Region may not be enabled or has 0 instances; skip silently
+          }
+        });
 
-              ec2Instances.push({
-                instanceId: inst.InstanceId || 'unknown',
-                name: nameTag,
-                instanceType: inst.InstanceType || 'unknown',
-                state: (inst.State?.Name as any) || 'unknown',
-                region: reg,
-                regionName: getFriendlyRegionName(reg),
-                privateIp: inst.PrivateIpAddress,
-                publicIp: inst.PublicIpAddress,
-                launchTime: inst.LaunchTime ? new Date(inst.LaunchTime).toISOString() : undefined,
-                tags: tagsMap,
-                vpcId: inst.VpcId,
-                subnetId: inst.SubnetId
-              });
+        // v3.2.1: S3 is one global call - give it more time, retry once, and record a failure
+        // instead of silently caching an empty bucket list
+        const s3Scan = (async () => {
+          let lastErr: any;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+              const s3Client = await clients.s3();
+              const found: S3BucketInventoryItem[] = [];
+              let token: string | undefined;
+              do {
+                const s3Res: any = await withTimeout(
+                  executeSafeReadOnlyOperation('ListBuckets', async () => {
+                    return await s3Client.send(new ListBucketsCommand(token ? { ContinuationToken: token, MaxBuckets: 1000 } : {}));
+                  }),
+                  20000
+                );
+                for (const b of s3Res.Buckets || []) {
+                  found.push({
+                    name: b.Name || 'unknown',
+                    creationDate: b.CreationDate ? new Date(b.CreationDate).toISOString() : undefined,
+                    ...(b.BucketRegion ? { region: b.BucketRegion } : {}),
+                    accountId
+                  });
+                }
+                token = s3Res.ContinuationToken;
+              } while (token);
+              s3Buckets.push(...found);
+              return;
+            } catch (err: any) {
+              lastErr = err;
             }
           }
-        } catch {
-          // Region may not be enabled or has 0 instances; skip silently
-        }
-      });
+          const reason = typeof lastErr?.name === 'string' && /^[A-Za-z]+$/.test(lastErr.name) && lastErr.name !== 'Error' ? lastErr.name : String(lastErr?.message || 'error').slice(0, 80);
+          console.warn(`[INVENTORY] S3 scan failed (${accountId}):`, reason);
+          scanErrors.push({ accountId, part: 's3', reason });
+        })();
 
-      // 2. Scan S3 Buckets globally
-      const s3Scan = (async () => {
-        try {
-          const s3Client = getS3Client();
-          const s3Res = await withTimeout(
-            executeSafeReadOnlyOperation('ListBuckets', async () => {
-              return await s3Client.send(new ListBucketsCommand({}));
+        const rdsRegionScans = regionsToScan.map(async (reg) => {
+          try {
+            const rdsClient = await clients.rds(reg);
+            const rdsRes = await withTimeout(
+              executeSafeReadOnlyOperation('DescribeDBInstances', async () => {
+                return await rdsClient.send(new DescribeDBInstancesCommand({ MaxRecords: 50 }));
+              })
+            );
+            for (const db of rdsRes.DBInstances || []) {
+              activeRegionsSet.add(reg);
+              rdsInstances.push({
+                dbInstanceIdentifier: db.DBInstanceIdentifier || 'unknown',
+                engine: db.Engine || 'unknown',
+                dbInstanceClass: db.DBInstanceClass || 'unknown',
+                status: db.DBInstanceStatus || 'unknown',
+                allocatedStorageGb: db.AllocatedStorage,
+                region: reg,
+                multiAz: db.MultiAZ,
+                endpoint: db.Endpoint?.Address,
+                accountId
+              });
+            }
+          } catch {
+            // RDS may have 0 instances or region disabled
+          }
+        });
+
+        // v3.2.1: EBS volumes (size, type, attachment, tags) in regions where instances were found or
+        // that appear on the bill - used for exact (tagged) or size-based EBS costs per instance
+        const volumeScan = async () => {
+          const regions = Array.from(new Set([...billingRegions, ...ec2Instances.filter(i => i.accountId === accountId).map(i => i.region)]));
+          await Promise.all(
+            regions.map(async reg => {
+              try {
+                const ec2Client = await clients.ec2(reg);
+                let token: string | undefined;
+                do {
+                  const res: any = await withTimeout(
+                    executeSafeReadOnlyOperation('DescribeVolumes', () => ec2Client.send(new DescribeVolumesCommand({ MaxResults: 500, ...(token ? { NextToken: token } : {}) })))
+                  );
+                  for (const v of res.Volumes || []) {
+                    const tags: Record<string, string> = {};
+                    for (const t of v.Tags || []) if (t.Key && t.Value) tags[t.Key] = t.Value;
+                    ebsVolumes.push({
+                      volumeId: v.VolumeId || 'unknown',
+                      accountId,
+                      region: reg,
+                      sizeGb: Number(v.Size || 0),
+                      volumeType: String(v.VolumeType || 'gp2'),
+                      state: String(v.State || 'unknown'),
+                      ...(v.Attachments?.[0]?.InstanceId ? { attachedInstanceId: v.Attachments[0].InstanceId } : {}),
+                      ...(Object.keys(tags).length ? { tags } : {})
+                    });
+                  }
+                  token = res.NextToken;
+                } while (token);
+              } catch {
+                // volumes are optional detail; costs fall back to instance-size estimates
+              }
             })
           );
+        };
 
-          for (const b of s3Res.Buckets || []) {
-            s3Buckets.push({
-              name: b.Name || 'unknown',
-              creationDate: b.CreationDate ? new Date(b.CreationDate).toISOString() : undefined
-            });
-          }
-        } catch (err: any) {
-          console.warn('[INVENTORY] S3 scan error:', err.message);
-        }
-      })();
+        // v3.2.1: bucket tags (cost allocation tags on buckets give exact per-bucket costs)
+        const bucketTagScan = async () => {
+          const mine = s3Buckets.filter(b => b.accountId === accountId);
+          let i = 0;
+          const worker = async () => {
+            while (i < mine.length) {
+              const b = mine[i++];
+              if (!b.region) {
+                try {
+                  const c0 = await clients.s3('us-east-1');
+                  const loc: any = await withTimeout(
+                    executeSafeReadOnlyOperation('GetBucketLocation', () => c0.send(new GetBucketLocationCommand({ Bucket: b.name }))),
+                    5000
+                  );
+                  const lc = String(loc.LocationConstraint || '');
+                  b.region = lc === '' ? 'us-east-1' : lc === 'EU' ? 'eu-west-1' : lc;
+                } catch {
+                  // leave the region unknown
+                }
+              }
+              try {
+                const client = await clients.s3(b.region || 'us-east-1');
+                const res: any = await withTimeout(
+                  executeSafeReadOnlyOperation('GetBucketTagging', () => client.send(new GetBucketTaggingCommand({ Bucket: b.name }))),
+                  5000
+                );
+                const tags: Record<string, string> = {};
+                for (const t of res.TagSet || []) if (t.Key && t.Value) tags[t.Key] = t.Value;
+                if (Object.keys(tags).length) b.tags = tags;
+              } catch {
+                // NoSuchTagSet (no tags), access denied, or wrong region: the bucket simply has no tags here
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: 8 }, worker));
+        };
 
-      // 3. Scan RDS across ALL regions in parallel (ensuring no database in any region is missed)
-      const rdsRegionScans = regionsToScan.map(async (reg) => {
-        try {
-          const rdsClient = getRdsClient(reg);
-          const rdsRes = await withTimeout(
-            executeSafeReadOnlyOperation('DescribeDBInstances', async () => {
-              return await rdsClient.send(new DescribeDBInstancesCommand({ MaxRecords: 50 }));
+        // v3.2.1: bucket sizes per storage type from CloudWatch (daily BucketSizeBytes metric)
+        const bucketSizeScan = async () => {
+          const mine = s3Buckets.filter(b => b.accountId === accountId);
+          const regions = Array.from(new Set(mine.map(b => b.region || 'us-east-1')));
+          let denied = '';
+          await Promise.all(
+            regions.map(async reg => {
+              try {
+                const cw = await clients.cw(reg);
+                const metrics: { bucket: string; storageType: string }[] = [];
+                let token: string | undefined;
+                do {
+                  const res: any = await withTimeout(
+                    executeSafeReadOnlyOperation('ListMetrics', () =>
+                      cw.send(new ListMetricsCommand({ Namespace: 'AWS/S3', MetricName: 'BucketSizeBytes', ...(token ? { NextToken: token } : {}) }))
+                    ),
+                    10000
+                  );
+                  for (const m of res.Metrics || []) {
+                    const dims = Object.fromEntries((m.Dimensions || []).map((d: any) => [d.Name, d.Value]));
+                    if (dims.BucketName && dims.StorageType) metrics.push({ bucket: dims.BucketName, storageType: dims.StorageType });
+                  }
+                  token = res.NextToken;
+                } while (token);
+                const end = new Date();
+                const start = new Date(end.getTime() - 4 * 86_400_000);
+                for (let i = 0; i < metrics.length; i += 400) {
+                  const chunk = metrics.slice(i, i + 400);
+                  const res: any = await withTimeout(
+                    executeSafeReadOnlyOperation('GetMetricData', () =>
+                      cw.send(
+                        new GetMetricDataCommand({
+                          StartTime: start,
+                          EndTime: end,
+                          MetricDataQueries: chunk.map((m, k) => ({
+                            Id: `m${k}`,
+                            MetricStat: {
+                              Metric: { Namespace: 'AWS/S3', MetricName: 'BucketSizeBytes', Dimensions: [{ Name: 'BucketName', Value: m.bucket }, { Name: 'StorageType', Value: m.storageType }] },
+                              Period: 86400,
+                              Stat: 'Average'
+                            }
+                          }))
+                        })
+                      )
+                    ),
+                    15000
+                  );
+                  for (const r of res.MetricDataResults || []) {
+                    const m = chunk[Number(String(r.Id).slice(1))];
+                    const v = (r.Values || [])[0];
+                    if (!m || typeof v !== 'number') continue;
+                    const b = mine.find(x => x.name === m.bucket);
+                    if (b) b.sizeBytesByStorageType = { ...(b.sizeBytesByStorageType || {}), [m.storageType]: v };
+                  }
+                }
+              } catch (err: any) {
+                if (/AccessDenied|NotAuthorized|Unauthorized/i.test(String(err?.name || ''))) denied = String(err.name);
+              }
             })
           );
+          if (denied) scanErrors.push({ accountId, part: 's3-size', reason: `${denied}: add cloudwatch:ListMetrics and cloudwatch:GetMetricData to read bucket sizes (S3 costs are then split by real size)` });
+        };
 
-          for (const db of rdsRes.DBInstances || []) {
-            activeRegionsSet.add(reg);
-            rdsInstances.push({
-              dbInstanceIdentifier: db.DBInstanceIdentifier || 'unknown',
-              engine: db.Engine || 'unknown',
-              dbInstanceClass: db.DBInstanceClass || 'unknown',
-              status: db.DBInstanceStatus || 'unknown',
-              allocatedStorageGb: db.AllocatedStorage,
-              region: reg,
-              multiAz: db.MultiAZ,
-              endpoint: db.Endpoint?.Address
+        await Promise.all([...ec2RegionScans, s3Scan, ...rdsRegionScans]);
+        await Promise.all([volumeScan(), bucketTagScan()]);
+        await bucketSizeScan();
+      };
+
+      const linked = getLinkedRoles().filter(r => r.accountId !== auth.accountId);
+      const linkedStatus: { accountId: string; ok: boolean; error?: string }[] = [];
+      await Promise.all([
+        scanAccount(auth.accountId || 'unknown', {
+          ec2: async reg => getEc2Client(reg),
+          rds: async reg => getRdsClient(reg),
+          s3: async (reg?: string) => (reg ? new S3Client({ ...getClientConfig(reg), followRegionRedirects: true }) : getS3Client()),
+          cw: async (reg: string) => new CloudWatchClient(getClientConfig(reg))
+        }),
+        ...linked.map(async role => {
+          try {
+            await linkedClientConfig(role, 'us-east-1'); // fail fast if the role cannot be assumed
+            await scanAccount(role.accountId, {
+              ec2: async reg => new EC2Client(await linkedClientConfig(role, reg)),
+              rds: async reg => new RDSClient(await linkedClientConfig(role, reg)),
+              s3: async (reg?: string) => new S3Client({ ...(await linkedClientConfig(role, reg || 'us-east-1')), followRegionRedirects: true }),
+              cw: async (reg: string) => new CloudWatchClient(await linkedClientConfig(role, reg))
             });
+            linkedStatus.push({ accountId: role.accountId, ok: true });
+          } catch (err: any) {
+            console.warn(`[INVENTORY] Linked account ${role.accountId} could not be scanned:`, err?.name || err?.message);
+            linkedStatus.push({ accountId: role.accountId, ok: false, error: 'Role could not be assumed' });
           }
-        } catch {
-          // RDS may have 0 instances or region disabled
-        }
-      });
+        })
+      ]);
 
-      await Promise.all([...ec2RegionScans, s3Scan, ...rdsRegionScans]);
+      // A failed S3 listing keeps the last known buckets of that account (marked as such)
+      const staleSummary = scanErrors.length ? globalCache.getStale<ResourceInventorySummary>(cacheKey) : null;
+      for (const e of scanErrors.filter(x => x.part === 's3')) {
+        const old = (staleSummary?.s3Buckets || []).filter(b => (b.accountId || auth.accountId) === e.accountId);
+        if (old.length) {
+          s3Buckets.push(...old.map(b => ({ name: b.name, creationDate: b.creationDate, ...(b.region ? { region: b.region } : {}), ...(b.tags ? { tags: b.tags } : {}), accountId: e.accountId })));
+          e.reason += ` (showing ${old.length} buckets from the scan of ${staleSummary!.scannedAt})`;
+        }
+      }
 
       // Sort EC2: running first, then by name
       ec2Instances.sort((a, b) => {
@@ -349,6 +602,10 @@ export class InventoryService {
         totalS3Buckets: s3Buckets.length,
         totalRdsDatabases: rdsInstances.length,
         activeRegions: Array.from(activeRegionsSet),
+        scannedAccounts: [auth.accountId || 'unknown', ...linkedStatus.filter(l => l.ok).map(l => l.accountId)],
+        ...(scanErrors.length ? { scanErrors } : {}),
+        ebsVolumes,
+        ...(linkedStatus.length ? { linkedAccounts: linkedStatus } : {}),
         ec2Instances,
         s3Buckets,
         rdsInstances
@@ -362,7 +619,8 @@ export class InventoryService {
       if (stale) {
         return await this.enrichInventoryWithBilling(stale, month);
       }
-      return this.getMockInventory(month);
+      // v3.1: never substitute sample resources for a failed live scan
+      throw new LiveDataUnavailableError('the resource inventory');
     }
   }
 
@@ -378,7 +636,10 @@ export class InventoryService {
       const [services, ec2Detail, tagsRes] = await Promise.all([
         CostExplorerService.getServices(month).catch(() => []),
         CostExplorerService.getServiceDetail('Amazon Elastic Compute Cloud - Compute', month).catch(() => null),
-        CostExplorerService.getTags(month).catch(() => ({ tags: [], tagsAvailable: false, explanation: '' }))
+        // v3.2.2: exact tag costs are applied by the department engine (most specific tag per resource).
+        // Here a tag VALUE shared by several instances (e.g. Project=nBIM) would give each of them the
+        // whole group total, so instance weights come from the instance type's own billed hours only.
+        Promise.resolve({ tags: [] as { tagValue: string; services: { name: string; cost: number }[] }[], tagsAvailable: false, explanation: '' })
       ]);
 
       const ec2ComputeService = services.find(
@@ -387,9 +648,14 @@ export class InventoryService {
       const ec2OtherService = services.find(s => s.serviceName === 'EC2 - Other');
       const s3Service = services.find(s => s.serviceName === 'Amazon Simple Storage Service');
 
-      const ec2ComputeTotal = ec2ComputeService?.currentMonth ?? 199.03;
-      const ec2OtherTotal = ec2OtherService?.currentMonth ?? 40.33;
-      const s3Total = s3Service?.currentMonth ?? 57.84;
+      const ec2ComputeTotal = ec2ComputeService?.currentMonth ?? 0;
+      const ec2OtherTotal = Math.max(0, ec2OtherService?.currentMonth ?? 0);
+      const s3Total = Math.max(0, s3Service?.currentMonth ?? 0);
+      const nowUtc = new Date();
+      const currentKey = `${nowUtc.getUTCFullYear()}-${String(nowUtc.getUTCMonth() + 1).padStart(2, '0')}`;
+      const isCurrentMtd = !month || month === 'current' || month === currentKey;
+      const daysInMonthNow = new Date(Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth() + 1, 0)).getUTCDate();
+      const elapsedDays = isCurrentMtd ? Math.max(1, nowUtc.getUTCDate() - 1) : 30;
 
       // 1. Build UsageType lookup from EC2 Service Detail (e.g. APS3-BoxUsage:t3.medium -> $35.48)
       const boxUsageByRegionAndType = new Map<string, number>();
@@ -431,7 +697,7 @@ export class InventoryService {
         groupInstances.set(key, list);
       }
 
-      // Compute per-instance EBS + IPv4 weight to distribute EC2 - Other ($40.33)
+      // Compute per-instance EBS + IPv4 weight to distribute EC2 - Other
       const ebsWeights = raw.ec2Instances.map(inst => {
         const typeLower = inst.instanceType.toLowerCase();
         const diskWeight =
@@ -503,12 +769,12 @@ export class InventoryService {
           }
         } else if (inst.state === 'running') {
           // Proportional fallback when switching to historical months where serviceDetail wasn't cached per usageType
-          const scaleFactor = ec2ComputeTotal / 199.03;
-          computeCost = hourlyRate * 280 * scaleFactor;
+          // weight only: the department engine scales estimates to the real EC2 bill
+          computeCost = hourlyRate * 24 * Math.max(1, elapsedDays);
         }
 
         // Scale computeCost proportionally if viewing a historical month where ec2Detail was fallback
-        if (month && month !== 'current' && !month.endsWith('-10') && ec2ComputeTotal > 0 && boxUsageByType.size > 0) {
+        if (ec2ComputeTotal > 0 && boxUsageByType.size > 0) {
           const detailSum = Array.from(boxUsageByType.values()).reduce((a, b) => a + b, 0);
           if (detailSum > 0 && Math.abs(detailSum - ec2ComputeTotal) > 25) {
             computeCost = computeCost * (ec2ComputeTotal / detailSum);
@@ -550,47 +816,59 @@ export class InventoryService {
       });
 
       // 3. Enrich S3 Buckets with per-bucket billing reconciled to actual S3 monthly total
-      const bucketProfiles = raw.s3Buckets.map(b => ({
-        bucket: b,
-        profile: classifyS3BucketProfile(b.name)
-      }));
-      const totalBucketWeight =
-        bucketProfiles.reduce((acc, item) => acc + item.profile.weight, 0) || 1;
+      // v3.2.1: when CloudWatch bucket sizes are available, buckets are weighted by stored GB x the
+      // storage-class price; otherwise by the old name-based profile
+      const S3_PRICE_PER_GB: Record<string, number> = {
+        StandardStorage: 0.025, IntelligentTieringFAStorage: 0.025, ReducedRedundancyStorage: 0.025,
+        IntelligentTieringIAStorage: 0.0138, IntelligentTieringAAStorage: 0.005, IntelligentTieringAIAStorage: 0.005,
+        IntelligentTieringDAAStorage: 0.002, StandardIAStorage: 0.019, OneZoneIAStorage: 0.0152,
+        GlacierInstantRetrievalStorage: 0.005, GlacierStorage: 0.0045, DeepArchiveStorage: 0.002
+      };
+      const STORAGE_LABEL: Record<string, string> = {
+        StandardStorage: 'Standard', StandardIAStorage: 'Standard-IA', OneZoneIAStorage: 'One Zone-IA',
+        GlacierInstantRetrievalStorage: 'Glacier Instant Retrieval', GlacierStorage: 'Glacier Flexible Retrieval',
+        DeepArchiveStorage: 'Glacier Deep Archive', IntelligentTieringFAStorage: 'Intelligent-Tiering'
+      };
+      const hasSizes = raw.s3Buckets.some(b => b.sizeBytesByStorageType && Object.keys(b.sizeBytesByStorageType).length);
+      const bucketProfiles = raw.s3Buckets.map(b => {
+        const profile = classifyS3BucketProfile(b.name);
+        if (!hasSizes) return { bucket: b, profile, weight: profile.weight, gb: undefined as number | undefined, label: profile.storageClass, breakdown: profile.costBreakdown };
+        const sizes = Object.entries(b.sizeBytesByStorageType || {});
+        const gbOf = (bytes: number) => bytes / 1024 ** 3;
+        const weight = sizes.reduce((a, [t, bytes]) => a + gbOf(bytes) * (S3_PRICE_PER_GB[t] ?? 0.02), 0);
+        const gb = sizes.reduce((a, [, bytes]) => a + gbOf(bytes), 0);
+        const main = sizes.sort((x, y) => y[1] - x[1])[0];
+        return {
+          bucket: b,
+          profile,
+          weight: weight > 0 ? weight : 0.00001,
+          gb,
+          label: main ? STORAGE_LABEL[main[0]] || main[0] : 'Empty / no size data',
+          breakdown: sizes.length
+            ? sizes.map(([t, bytes]) => `${gbOf(bytes).toFixed(1)} GB ${STORAGE_LABEL[t] || t}`).join(' + ') + ' (CloudWatch BucketSizeBytes)'
+            : 'No stored data reported by CloudWatch'
+        };
+      });
+      const totalBucketWeight = bucketProfiles.reduce((acc, item) => acc + item.weight, 0) || 1;
 
       // Full-month projection factor (if current month-to-date, ~2.4x; if closed month, 1.0x)
-      const isCurrentMtd = !month || month === 'current' || month === '2026-10';
-      const s3ProjectionFactor = isCurrentMtd ? 2.45 : 1.0;
+      const s3ProjectionFactor = isCurrentMtd ? daysInMonthNow / Math.max(1, elapsedDays) : 1.0;
 
-      let runningS3Sum = 0;
+      const s3Shares = s3Total > 0 ? largestRemainderCents(s3Total, bucketProfiles.map(p => p.weight / totalBucketWeight)) : bucketProfiles.map(() => 0);
       const enrichedS3: S3BucketInventoryItem[] = bucketProfiles.map((item, index) => {
-        const share = item.profile.weight / totalBucketWeight;
-        const rawBucketCost =
-          index === bucketProfiles.length - 1
-            ? Math.max(0.01, s3Total - runningS3Sum)
-            : round2(Math.max(0.01, s3Total * share));
-        runningS3Sum = round2(runningS3Sum + rawBucketCost);
-
+        const rawBucketCost = s3Shares[index];
         const percentOfS3Total = s3Total > 0 ? round2((rawBucketCost / s3Total) * 100) : 0;
         const estimatedMonthlyCost = round2(rawBucketCost * s3ProjectionFactor);
-        const estimatedSizeGb = round2(
-          Math.max(0.1, rawBucketCost * item.profile.gbPerDollarFactor)
-        );
-
+        const estimatedSizeGb = item.gb !== undefined ? round2(item.gb) : round2(Math.max(0.1, rawBucketCost * item.profile.gbPerDollarFactor));
         return {
           ...item.bucket,
-          region: item.bucket.region || (
-            item.bucket.name.includes('us-east-1')
-              ? 'us-east-1'
-              : item.bucket.name.includes('us-west-2')
-              ? 'us-west-2'
-              : 'ap-south-1'
-          ),
+          region: item.bucket.region,
           currentMonthCost: rawBucketCost,
           estimatedMonthlyCost,
           percentOfS3Total,
           estimatedSizeGb,
-          storageClass: item.profile.storageClass,
-          costBreakdown: item.profile.costBreakdown
+          storageClass: item.label,
+          costBreakdown: item.breakdown
         };
       });
 
@@ -634,13 +912,13 @@ export class InventoryService {
       return this.getMockCloudTrailActivity();
     }
 
-    const cacheKey = `cloudtrail_activity_${safeLimit}`;
+    const auth = await CostExplorerService.getAuthStatus();
+    const cacheKey = `cloudtrail_activity_${auth.accountId || 'unknown'}_${safeLimit}`;
     const cached = globalCache.get<any>(cacheKey, 5 * 60 * 1000); // 5 min TTL
     if (cached) return cached;
 
-    const auth = await CostExplorerService.getAuthStatus();
     if (auth.isDemoMode || !auth.isAuthenticated) {
-      const stale = globalCache.getStale<any>(cacheKey) || globalCache.getStale<any>('cloudtrail_activity_80');
+      const stale = globalCache.getStale<any>(cacheKey);
       return stale || this.getMockCloudTrailActivity();
     }
 
@@ -684,8 +962,9 @@ export class InventoryService {
       return result;
     } catch (err: any) {
       console.warn('[CLOUDTRAIL] Activity lookup failed:', err.message);
-      const stale = globalCache.getStale<any>(cacheKey) || globalCache.getStale<any>('cloudtrail_activity_80');
-      return stale || this.getMockCloudTrailActivity();
+      const stale = globalCache.getStale<any>(cacheKey);
+      if (stale) return stale;
+      throw new LiveDataUnavailableError('CloudTrail activity');
     }
   }
 
@@ -887,6 +1166,25 @@ export class InventoryService {
         estimatedMonthlyCost: 110.0
       }
     ];
+
+    // v3.2: scale sample resource costs so they explain ~92% of the matching sample service totals
+    // (the rest shows as "not attributed", just like real accounts with deleted resources).
+    const demoServices = DemoLedger.services();
+    const svcTotal = (re: RegExp) => demoServices.filter(x => re.test(x.serviceName)).reduce((a, x) => a + x.currentMonth, 0);
+    const scaleTo = <T extends { currentMonthCost?: number; estimatedMonthlyCost?: number; computeCost?: number; storageAndIpCost?: number }>(items: T[], target: number) => {
+      const sum = items.reduce((a, x) => a + (x.currentMonthCost || 0), 0);
+      if (sum <= 0) return;
+      const f = (target * 0.92) / sum;
+      for (const x of items) {
+        if (typeof x.currentMonthCost === 'number') x.currentMonthCost = round2(x.currentMonthCost * f);
+        if (typeof x.estimatedMonthlyCost === 'number') x.estimatedMonthlyCost = round2(x.estimatedMonthlyCost * f);
+        if (typeof x.computeCost === 'number') x.computeCost = round2(x.computeCost * f);
+        if (typeof x.storageAndIpCost === 'number') x.storageAndIpCost = round2(x.storageAndIpCost * f);
+      }
+    };
+    scaleTo(ec2Instances, svcTotal(/elastic compute cloud - compute/i));
+    scaleTo(rdsInstances, svcTotal(/relational database/i));
+    scaleTo(s3Buckets, svcTotal(/simple storage service/i));
 
     const runningEc2 = ec2Instances.filter(i => i.state === 'running').length;
     const stoppedEc2 = ec2Instances.filter(i => i.state === 'stopped').length;

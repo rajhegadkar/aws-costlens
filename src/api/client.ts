@@ -21,7 +21,8 @@ import {
   DepartmentBifurcationReport,
   DepartmentDefinition,
   WasteHunterReport,
-  CostForecastReport
+  CostForecastReport,
+  AppCredentialSummary
 } from '../../shared/types.js';
 
 const API_BASE = '/api';
@@ -57,6 +58,22 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
 // ==========================================
 // AUTHENTICATION CLIENT METHODS
 // ==========================================
+
+/**
+ * v3.1: surface the server's user-facing message (e.g. "Live AWS data ... unavailable") instead of
+ * a generic one, so users can tell a credentials problem from a bug.
+ */
+async function apiError(res: Response, fallback: string): Promise<Error> {
+  try {
+    const body = await res.clone().json();
+    if (body && typeof body.error === 'string' && body.error.trim()) {
+      return new Error(body.error);
+    }
+  } catch {
+    // non-JSON body
+  }
+  return new Error(fallback);
+}
 
 export async function loginUser(
   username: string,
@@ -101,13 +118,13 @@ export async function logoutUser(): Promise<void> {
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {
   const res = await apiFetch(`${API_BASE}/auth/status`);
-  if (!res.ok) throw new Error('Failed to fetch auth status');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch auth status');
   return res.json();
 }
 
 export async function refreshPermissions(): Promise<AuthStatus> {
   const res = await apiFetch(`${API_BASE}/auth/refresh-permissions`, { method: 'POST' });
-  if (!res.ok) throw new Error('Failed to refresh permissions');
+  if (!res.ok) throw await apiError(res, 'Failed to refresh permissions');
   return res.json();
 }
 
@@ -117,8 +134,77 @@ export async function switchProfile(profile: string, demoMode?: boolean): Promis
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ profile, demoMode })
   });
-  if (!res.ok) throw new Error('Failed to update profile settings');
+  if (!res.ok) throw await apiError(res, 'Failed to update profile settings');
   return res.json();
+}
+
+// v3.1: access key entered in the app. The secret is sent once and never returned.
+export async function fetchAppCredentials(): Promise<AppCredentialSummary> {
+  const res = await apiFetch(`${API_BASE}/auth/credentials`);
+  if (!res.ok) throw await apiError(res, 'Failed to read credential settings');
+  return res.json();
+}
+
+export async function saveAppCredentials(input: {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  region?: string;
+  remember: boolean;
+}): Promise<{ success: boolean; credentials: AppCredentialSummary; status: AuthStatus }> {
+  const res = await apiFetch(`${API_BASE}/auth/credentials`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  if (!res.ok) throw await apiError(res, 'Could not connect with these credentials');
+  return res.json();
+}
+
+export async function removeAppCredentials(): Promise<{ success: boolean; credentials: AppCredentialSummary; status: AuthStatus }> {
+  const res = await apiFetch(`${API_BASE}/auth/credentials`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, 'Could not remove the access key');
+  return res.json();
+}
+
+// v3.2.1: Cost Explorer API requests made by CostLens (each costs $0.01)
+export async function fetchCostExplorerApiUsage(): Promise<{ month: string; requests: number; estimatedCostUsd: number }[]> {
+  const res = await apiFetch(`${API_BASE}/security/audit`);
+  if (!res.ok) throw await apiError(res, 'Could not read API usage');
+  return (await res.json()).costExplorerApiUsage || [];
+}
+
+// v3.2.1: read-only roles in other AWS accounts
+export interface LinkedRoleStatus {
+  roleArn: string;
+  externalId?: string;
+  accountId: string;
+  addedAt?: string;
+  source: 'app' | 'env';
+  ok: boolean;
+  error?: string;
+}
+
+export async function fetchLinkedRoles(): Promise<LinkedRoleStatus[]> {
+  const res = await apiFetch(`${API_BASE}/auth/linked-roles`);
+  if (!res.ok) throw await apiError(res, 'Could not read linked accounts');
+  return (await res.json()).roles;
+}
+
+export async function addLinkedRoleApi(roleArn: string, externalId?: string): Promise<LinkedRoleStatus[]> {
+  const res = await apiFetch(`${API_BASE}/auth/linked-roles`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roleArn, ...(externalId ? { externalId } : {}) })
+  });
+  if (!res.ok) throw await apiError(res, 'Could not use this role');
+  return (await res.json()).roles;
+}
+
+export async function removeLinkedRoleApi(accountId: string): Promise<LinkedRoleStatus[]> {
+  const res = await apiFetch(`${API_BASE}/auth/linked-roles/${encodeURIComponent(accountId)}`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, 'Could not remove the linked account');
+  return (await res.json()).roles;
 }
 
 // ==========================================
@@ -127,27 +213,27 @@ export async function switchProfile(profile: string, demoMode?: boolean): Promis
 
 export async function fetchAvailableMonths(): Promise<MonthOption[]> {
   const res = await apiFetch(`${API_BASE}/cost/months`);
-  if (!res.ok) throw new Error('Failed to fetch available months');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch available months');
   return res.json();
 }
 
 export async function fetchDashboardOverview(month?: string): Promise<DashboardOverview> {
   const url = month ? `${API_BASE}/cost/overview?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/overview`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch dashboard overview');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch dashboard overview');
   return res.json();
 }
 
 export async function fetchCostTimeline(period: 'daily' | 'weekly' | 'monthly'): Promise<CostTimelinePoint[]> {
   const res = await apiFetch(`${API_BASE}/cost/timeline?period=${period}`);
-  if (!res.ok) throw new Error('Failed to fetch timeline data');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch timeline data');
   return res.json();
 }
 
 export async function fetchServices(month?: string): Promise<ServiceCostItem[]> {
   const url = month ? `${API_BASE}/cost/services?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/services`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch services');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch services');
   return res.json();
 }
 
@@ -155,21 +241,21 @@ export async function fetchServiceDetail(serviceName: string, month?: string): P
   const base = `${API_BASE}/cost/services/${encodeURIComponent(serviceName)}`;
   const url = month ? `${base}?month=${encodeURIComponent(month)}` : base;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch details for ${serviceName}`);
+  if (!res.ok) throw await apiError(res, `Failed to fetch details for ${serviceName}`);
   return res.json();
 }
 
 export async function fetchRegions(month?: string): Promise<RegionCostItem[]> {
   const url = month ? `${API_BASE}/cost/regions?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/regions`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch regions');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch regions');
   return res.json();
 }
 
 export async function fetchInvoiceReconciliation(month?: string): Promise<InvoiceReconciliation> {
   const url = month ? `${API_BASE}/cost/invoice?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/invoice`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch invoice reconciliation');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch invoice reconciliation');
   return res.json();
 }
 
@@ -177,7 +263,7 @@ export async function fetchResourceInventory(refresh = false, month?: string): P
   const base = `${API_BASE}/inventory/resources?refresh=${refresh}`;
   const url = month ? `${base}&month=${encodeURIComponent(month)}` : base;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to scan machine inventory');
+  if (!res.ok) throw await apiError(res, 'Failed to scan machine inventory');
   return res.json();
 }
 
@@ -187,42 +273,42 @@ export async function fetchCloudTrailActivity(limit = 60): Promise<{
   topActions: { action: string; count: number }[];
 }> {
   const res = await apiFetch(`${API_BASE}/inventory/activity?limit=${limit}`);
-  if (!res.ok) throw new Error('Failed to fetch user activity logs');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch user activity logs');
   return res.json();
 }
 
 export async function fetchDailySummary(month?: string): Promise<DailyCostSummary> {
   const url = month ? `${API_BASE}/cost/daily?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/daily`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch daily summary');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch daily summary');
   return res.json();
 }
 
 export async function fetchAnomalies(month?: string): Promise<CostAnomaly[]> {
   const url = month ? `${API_BASE}/cost/anomalies?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/anomalies`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch anomalies');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch anomalies');
   return res.json();
 }
 
 export async function fetchSavings(month?: string): Promise<CostSavings[]> {
   const url = month ? `${API_BASE}/cost/savings?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/savings`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch savings data');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch savings data');
   return res.json();
 }
 
 export async function fetchAccounts(month?: string): Promise<AccountSpendingItem[]> {
   const url = month ? `${API_BASE}/cost/accounts?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/accounts`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch accounts data');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch accounts data');
   return res.json();
 }
 
 export async function fetchTags(month?: string): Promise<{ tags: TagSpendingItem[]; tagsAvailable: boolean; explanation: string }> {
   const url = month ? `${API_BASE}/cost/tags?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/tags`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch tags data');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch tags data');
   return res.json();
 }
 
@@ -232,14 +318,14 @@ export async function fetchCategory(category: DeepDiveCategory, month?: string):
     ? `${API_BASE}/cost/categories/${encodedCat}?month=${encodeURIComponent(month)}`
     : `${API_BASE}/cost/categories/${encodedCat}`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch ${category} breakdown`);
+  if (!res.ok) throw await apiError(res, `Failed to fetch ${category} breakdown`);
   return res.json();
 }
 
 export async function fetchDrillDown(month?: string): Promise<DrillDownNode> {
   const url = month ? `${API_BASE}/cost/drilldown?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/drilldown`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to drill down');
+  if (!res.ok) throw await apiError(res, 'Failed to drill down');
   return res.json();
 }
 
@@ -247,21 +333,21 @@ export async function executeSearch(query: string, month?: string): Promise<Sear
   const base = `${API_BASE}/cost/search?q=${encodeURIComponent(query)}`;
   const url = month ? `${base}&month=${encodeURIComponent(month)}` : base;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to search');
+  if (!res.ok) throw await apiError(res, 'Failed to search');
   return res.json();
 }
 
 export async function refreshBillingData(month?: string): Promise<DashboardOverview> {
   const url = month ? `${API_BASE}/cost/refresh?month=${encodeURIComponent(month)}` : `${API_BASE}/cost/refresh`;
   const res = await apiFetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error('Failed to refresh data');
+  if (!res.ok) throw await apiError(res, 'Failed to refresh data');
   const data = await res.json();
   return data.overview;
 }
 
 export async function fetchDictionary(): Promise<any> {
   const res = await apiFetch(`${API_BASE}/cost/dictionary`);
-  if (!res.ok) throw new Error('Failed to fetch glossary dictionary');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch glossary dictionary');
   return res.json();
 }
 
@@ -274,13 +360,13 @@ export async function fetchDepartmentBifurcation(month?: string): Promise<Depart
     ? `${API_BASE}/cost/departments?month=${encodeURIComponent(month)}`
     : `${API_BASE}/cost/departments`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch department bifurcation report');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch department bifurcation report');
   return res.json();
 }
 
 export async function fetchDepartmentConfig(): Promise<DepartmentDefinition[]> {
   const res = await apiFetch(`${API_BASE}/cost/departments/config`);
-  if (!res.ok) throw new Error('Failed to fetch department configuration');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch department configuration');
   return res.json();
 }
 
@@ -290,7 +376,7 @@ export async function saveDepartmentConfig(departments: DepartmentDefinition[]):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ departments })
   });
-  if (!res.ok) throw new Error('Failed to save department configuration');
+  if (!res.ok) throw await apiError(res, 'Failed to save department configuration');
   const data = await res.json();
   return data.departments;
 }
@@ -305,7 +391,7 @@ export async function assignResourceDepartment(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ resourceId, departmentId, description })
   });
-  if (!res.ok) throw new Error('Failed to assign resource to department');
+  if (!res.ok) throw await apiError(res, 'Failed to assign resource to department');
   const data = await res.json();
   return data.departments;
 }
@@ -314,7 +400,7 @@ export async function deleteDepartment(departmentId: string): Promise<Department
   const res = await apiFetch(`${API_BASE}/cost/departments/${encodeURIComponent(departmentId)}`, {
     method: 'DELETE'
   });
-  if (!res.ok) throw new Error('Failed to delete department');
+  if (!res.ok) throw await apiError(res, 'Failed to delete department');
   const data = await res.json();
   return data.departments;
 }
@@ -337,6 +423,27 @@ export async function downloadDepartmentCsvBlob(month?: string): Promise<Blob> {
   return res.blob();
 }
 
+export async function downloadExecutiveSummaryPdfBlob(month?: string): Promise<Blob> {
+  const url = month && month !== 'current'
+    ? `${API_BASE}/reports/executive-summary-pdf?month=${encodeURIComponent(month)}`
+    : `${API_BASE}/reports/executive-summary-pdf`;
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    let errMsg = `Executive Summary PDF generation failed (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err.error) errMsg = err.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(errMsg);
+  }
+  return res.blob();
+}
+
+// Retain alias for backward compatibility
+export const downloadBoardroomPdfBlob = downloadExecutiveSummaryPdfBlob;
+
 // ==========================================
 // VERSION 3.0: FINOPS WASTE HUNTER & FORECASTING
 // ==========================================
@@ -344,13 +451,13 @@ export async function downloadDepartmentCsvBlob(month?: string): Promise<Blob> {
 export async function fetchWasteHunterReport(force = false): Promise<WasteHunterReport> {
   const url = force ? `${API_BASE}/cost/waste?refresh=true` : `${API_BASE}/cost/waste`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to scan for cloud waste');
+  if (!res.ok) throw await apiError(res, 'Failed to scan for cloud waste');
   return res.json();
 }
 
 export async function fetchCostForecast(): Promise<CostForecastReport> {
   const res = await apiFetch(`${API_BASE}/cost/forecast`);
-  if (!res.ok) throw new Error('Failed to fetch cost forecast');
+  if (!res.ok) throw await apiError(res, 'Failed to fetch cost forecast');
   return res.json();
 }
 
@@ -365,7 +472,7 @@ export async function sendTestWebhookAlert(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params)
   });
-  if (!res.ok) throw new Error('Failed to dispatch webhook alert');
+  if (!res.ok) throw await apiError(res, 'Failed to dispatch webhook alert');
   return res.json();
 }
 

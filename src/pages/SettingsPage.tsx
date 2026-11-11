@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { copyText } from '../utils/clipboard.js';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -13,17 +14,22 @@ import {
 } from 'lucide-react';
 import { AuthStatus } from '../../shared/types.js';
 import { refreshPermissions } from '../api/client.js';
+import { AccessKeyCard } from '../components/settings/AccessKeyCard.js';
+import { LinkedAccountsCard } from '../components/settings/LinkedAccountsCard.js';
+import { ApiUsageCard } from '../components/settings/ApiUsageCard.js';
 
 interface SettingsPageProps {
   authStatus: AuthStatus | null;
   onProfileChange: (profile: string, demoMode?: boolean) => void;
   onRefreshAuth: (newStatus: AuthStatus) => void;
+  onCredentialsChanged?: () => void | Promise<void>;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   authStatus,
   onProfileChange,
-  onRefreshAuth
+  onRefreshAuth,
+  onCredentialsChanged
 }) => {
   const [testing, setTesting] = useState(false);
   const [copiedPolicy, setCopiedPolicy] = useState(false);
@@ -52,8 +58,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         "ce:GetDimensionValues",
         "ce:GetTags",
         "ce:GetReservationUtilization",
+        "ce:GetReservationCoverage",
         "ce:GetSavingsPlansUtilization",
-        "ce:GetSavingsPlansCoverage"
+        "ce:GetSavingsPlansCoverage",
+        "ce:GetCostCategories"
       ],
       "Resource": "*"
     },
@@ -64,18 +72,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         "sts:GetCallerIdentity",
         "ec2:DescribeInstances",
         "ec2:DescribeVolumes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeRegions",
         "rds:DescribeDBInstances",
-        "s3:ListBuckets"
+        "s3:ListAllMyBuckets",
+        "s3:GetBucketLocation",
+        "s3:GetBucketTagging",
+        "cloudtrail:LookupEvents",
+        "invoicing:ListInvoiceSummaries",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*"
     }
   ]
 }`;
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(sampleReadOnlyPolicy);
-    setCopiedPolicy(true);
-    setTimeout(() => setCopiedPolicy(false), 2000);
+  const copyToClipboard = async () => {
+    if (await copyText(sampleReadOnlyPolicy)) {
+      setCopiedPolicy(true);
+      setTimeout(() => setCopiedPolicy(false), 2000);
+    } else {
+      window.alert('Copy is blocked by this browser. Select the policy text and copy it manually.');
+    }
   };
 
   return (
@@ -220,11 +239,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {!authStatus?.isDemoMode && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Connects directly to your live AWS account using standard credentials (<code className="font-mono">~/.aws/credentials</code>, environment variables, or SSO).
+              Connects to your live AWS account using an access key entered below, an AWS profile or SSO (<code className="font-mono">~/.aws</code>), or keys in <code className="font-mono">.env</code>.
             </p>
           </div>
         </div>
       </div>
+
+      {/* v3.1: connect with an access key from the UI */}
+      <AccessKeyCard
+        authStatus={authStatus}
+        onStatusChange={onRefreshAuth}
+        onCredentialsChanged={onCredentialsChanged || (() => {})}
+      />
+
+      {/* v3.2.1: read-only roles in other AWS accounts */}
+      <LinkedAccountsCard connectedAccountId={authStatus?.accountId} isDemoMode={!!authStatus?.isDemoMode} />
+
+      {/* v3.2.1: the app's own Cost Explorer API cost */}
+      <ApiUsageCard />
 
       {/* Recommended Minimum IAM Policy */}
       <div className="p-6 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-4">
@@ -256,7 +288,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="flex items-center space-x-2">
           <Terminal className="w-5 h-5 text-brand-500" />
           <h3 className="text-base font-bold text-slate-900 dark:text-white">
-            Connecting via AWS CLI
+            Other ways to connect (AWS CLI / SSO)
           </h3>
         </div>
         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -266,7 +298,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           aws configure
         </div>
         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-          Enter your AWS Access Key ID, Secret Access Key, and default region (<code className="font-mono">us-east-1</code>). Restart or refresh this application to connect.
+          Or run <code className="font-mono">aws configure sso</code> and set <code className="font-mono">AWS_PROFILE</code> in <code className="font-mono">.env</code>. Restart CostLens afterwards. An access key entered in the card above takes priority over these settings until you remove it.
         </div>
       </div>
     </div>

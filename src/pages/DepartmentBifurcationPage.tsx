@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { APP_VERSION } from '../../shared/version.js';
 import {
   Building2,
   CheckCircle2,
@@ -67,6 +68,8 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showSharedDetails, setShowSharedDetails] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tcoViewMode, setTcoViewMode] = useState<'standard' | 'fully_loaded'>('standard');
 
   // Modal State
   const [departmentsList, setDepartmentsList] = useState<DepartmentDefinition[]>([]);
@@ -74,12 +77,14 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
   const [newDeptName, setNewDeptName] = useState('');
   const [newDeptDesc, setNewDeptDesc] = useState('');
   const [newDeptColor, setNewDeptColor] = useState('blue');
+  const [newDeptBudget, setNewDeptBudget] = useState<string>('50');
   const [rulePattern, setRulePattern] = useState('');
   const [ruleType, setRuleType] = useState<'name_prefix' | 'name_contains' | 'tag'>('name_contains');
 
   const loadData = (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
     else setLoading(true);
+    setError(null);
 
     fetchDepartmentBifurcation(selectedMonth)
       .then((data) => {
@@ -90,6 +95,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       })
       .catch((err) => {
         console.error('Failed to load department bifurcation report:', err);
+        setError(err.message || 'Failed to calculate department cost bifurcation');
         setLoading(false);
         setRefreshing(false);
       });
@@ -107,30 +113,60 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       const link = document.createElement('a');
       link.href = url;
       const cleanMonth = selectedMonth && selectedMonth !== 'current' ? selectedMonth : 'current';
-      link.download = `aws-costlens-v2-department-bifurcation-${cleanMonth.replace(/[^a-zA-Z0-9-]/g, '_')}.csv`;
+      link.download = `aws-costlens-department-costs-${cleanMonth.replace(/[^a-zA-Z0-9-]/g, '_')}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (err) {
       console.error('Blob CSV download failed, attempting authenticated query URL fallback:', err);
-      const token = getAuthToken();
-      const monthParam = selectedMonth && selectedMonth !== 'current' ? `month=${encodeURIComponent(selectedMonth)}` : '';
-      const tokenParam = token ? `token=${encodeURIComponent(token)}` : '';
-      const queryParams = [monthParam, tokenParam].filter(Boolean).join('&');
-      const fallbackUrl = `/api/cost/departments/export${queryParams ? `?${queryParams}` : ''}`;
-      window.location.href = fallbackUrl;
+      // v3.1: no ?token= URL fallback (it leaked the session token into logs and history)
+      window.alert(`Download failed: ${(err as any)?.message || 'unknown error'}`);
     } finally {
       setExportingCsv(false);
     }
   };
 
-  const handleAssignDepartment = async (resourceId: string, departmentId: string) => {
+  const handleAssignDepartment = async (resourceId: string, departmentId: string, resourceName?: string) => {
+    // 1. Optimistic UI update so dropdown changes immediately
+    setReport((prev) => {
+      if (!prev) return prev;
+      const targetDeptDef = departmentsList.find(d => d.id === departmentId);
+      const targetDeptSummary = prev.departments.find(d => d.departmentId === departmentId);
+      const targetName = departmentId === 'unallocated'
+        ? 'Unallocated'
+        : (targetDeptDef?.name || targetDeptSummary?.departmentName || departmentId);
+      const targetColor = targetDeptDef?.color || targetDeptSummary?.color || 'slate';
+
+      const updateRes = (r: ResourceCostItemTCO): ResourceCostItemTCO => {
+        if (r.resourceId === resourceId) {
+          return {
+            ...r,
+            departmentId,
+            departmentName: targetName,
+            departmentColor: targetColor,
+            departmentSource: 'manual'
+          };
+        }
+        return r;
+      };
+
+      return {
+        ...prev,
+        departments: prev.departments.map(dept => ({
+          ...dept,
+          resources: dept.resources.map(updateRes)
+        })),
+        unallocatedResources: prev.unallocatedResources.map(updateRes)
+      };
+    });
+
     try {
-      await assignResourceDepartment(resourceId, departmentId);
+      await assignResourceDepartment(resourceId, departmentId, resourceName);
       loadData(true);
     } catch (err) {
       console.error('Failed to assign department:', err);
+      loadData(true); // Revert to server state on error
     }
   };
 
@@ -151,11 +187,15 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
         ]
       : [];
 
+    const parsedBudget = parseFloat(newDeptBudget);
+    const budgetVal = !isNaN(parsedBudget) && parsedBudget >= 0 ? parsedBudget : 50;
+
     const newDept: DepartmentDefinition = {
       id: deptId,
       name: newDeptName.trim(),
       description: newDeptDesc.trim() || 'Custom organizational department',
       color: newDeptColor,
+      budget: budgetVal,
       allocationRules: newRules
     };
 
@@ -172,6 +212,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       setEditingDeptId(null);
       setNewDeptName('');
       setNewDeptDesc('');
+      setNewDeptBudget('50');
       setRulePattern('');
       loadData(true);
     } catch (err) {
@@ -190,9 +231,9 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
     }
   };
 
-  if (loading || !report) {
+  if (loading) {
     return (
-      <div className="p-12 text-center text-slate-400 space-y-3 animate-pulse">
+      <div className="p-16 text-center text-slate-400 space-y-3 animate-pulse">
         <Building2 className="w-10 h-10 mx-auto text-brand-500 animate-bounce" />
         <p className="font-bold text-slate-700 dark:text-slate-300">
           Calculating Unified Resource TCO & Department Bifurcation...
@@ -202,11 +243,33 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
     );
   }
 
-  // Flatten resources for table view
-  const allResources: ResourceCostItemTCO[] = [
-    ...report.departments.flatMap((d) => d.resources),
-    ...report.unallocatedResources
-  ];
+  if (error && !report) {
+    return (
+      <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Unable to Calculate Department Bifurcation</h3>
+        <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+        <button
+          onClick={() => loadData(true)}
+          className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+        >
+          Retry Calculation
+        </button>
+      </div>
+    );
+  }
+
+  if (!report) return null;
+
+  // Flatten and deduplicate resources for table view
+  const allResourcesMap = new Map<string, ResourceCostItemTCO>();
+  for (const d of report.departments) {
+    for (const r of d.resources) allResourcesMap.set(r.resourceId, r);
+  }
+  for (const r of report.unallocatedResources) {
+    allResourcesMap.set(r.resourceId, r);
+  }
+  const allResources: ResourceCostItemTCO[] = Array.from(allResourcesMap.values());
 
   const filteredResources = allResources.filter((r) => {
     const matchesDept = activeDeptFilter === 'all' || r.departmentId === activeDeptFilter;
@@ -237,16 +300,16 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
               Department Cost Bifurcation & Unified Resource TCO Report
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              Official AWS Invoice Reconciliation & Department Attribution • Billing Period: {report.billingPeriod}
+              Department Attribution vs AWS Cost Explorer Total • Billing Period: {report.billingPeriod}
             </p>
           </div>
           <div className="text-right">
-            <div className="text-xs font-semibold text-slate-500 uppercase">Amazon Bill Total</div>
+            <div className="text-xs font-semibold text-slate-500 uppercase">Cost Explorer Total</div>
             <div className="text-lg font-black text-slate-900">
               {formatCurrency(report.totalOfficialBill)}
             </div>
             <div className="text-[10px] font-bold text-emerald-700">
-              ✓ 100% Reconciled (Variance: $0.00)
+              {Math.abs(report.balancingAdjustment || 0) < 0.05 ? 'Attributed costs match the Cost Explorer total' : `Includes ${formatCurrency(Math.abs(report.balancingAdjustment || 0))} balancing adjustment`}
             </div>
           </div>
         </div>
@@ -257,7 +320,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
         <div>
           <div className="flex items-center space-x-2">
             <span className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-white font-black text-[10px] uppercase tracking-wider">
-              Version 3.0
+              v{APP_VERSION}
             </span>
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
               {report.billingPeriod}
@@ -267,7 +330,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             Department Cost Bifurcation & Unified Resource TCO
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Accountability per cloud resource combining compute, disk storage, IPv4, and networking charges reconciled with the official Amazon bill.
+            Costs per department from AWS Cost Explorer, assigned by cost allocation tags or your rules. Tax and credits are already included in the service amounts.
           </p>
         </div>
 
@@ -310,7 +373,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
         </div>
       </div>
 
-      {/* 100% Mathematical Reconciliation Banner */}
+      {/* Allocation method & check */}
       <div className="p-5 rounded-3xl bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-blue-950/40 border border-emerald-200/80 dark:border-emerald-800/60 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start space-x-3.5">
@@ -320,46 +383,69 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             <div>
               <div className="flex items-center space-x-2">
                 <span className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                  100% Mathematical Bill Reconciliation Verified
+                  Allocation Check vs Cost Explorer Total
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-extrabold text-[10px]">
-                  Variance: {formatCurrency(report.reconciliationVariance)}
+                  Difference to bill: {formatCurrency(Math.abs(report.balancingAdjustment || 0))}
                 </span>
               </div>
               <p className="text-xs text-emerald-900/80 dark:text-emerald-200/80 mt-1 max-w-2xl leading-relaxed">
-                Every single cent from your Amazon bill is mathematically reconciled. Combined department allocations plus shared network infrastructure equals the official invoice total with zero unexplained leakage.
+                Every line comes from AWS Cost Explorer and the totals add up to the bill.{' '}
+                {report.allocationMethod === 'tags' ? (
+                  <>Every EC2 instance, EBS/IP line, S3 bucket and RDS database is listed. Spend carrying your <strong>{report.allocationTagKey}</strong> cost allocation tag uses the exact tagged total; untagged spend is estimated per resource and capped at each service's real total. Usage with no current resource (for example terminated instances) is shown as its own line so you can assign it.</>
+                ) : report.allocationMethod === 'inventory-estimate' ? (
+                  <>No cost allocation tag is active, so per-resource costs are <strong>estimates</strong> from your inventory, capped at each service's real total; the remainder is listed as "not attributed". Activate a tag such as Department or Project in AWS Billing for exact figures.</>
+                ) : (
+                  <>Sample data.</>
+                )}{' '}
+                {report.sharedTracing?.taxTracedByAccount
+                  ? <>Shared costs are traced to each resource: tax follows the AWS account the resource belongs to (at that account's own tax rate){(report.sharedTracing.publicIpv4Traced || 0) > 0 ? <>, public IPv4 addresses ({formatCurrency(report.sharedTracing.publicIpv4Traced)}) are charged to the instances holding them</> : null}, and the rest is shared in proportion to each resource's direct spend. Department totals are the sum of their resources.</>
+                  : <>Shared services are split in proportion to each resource's direct spend; department totals are the sum of their resources.</>}
               </p>
+              {report.sharedTracing?.scanErrors && report.sharedTracing.scanErrors.length > 0 && (
+                <p className="text-xs mt-2 max-w-2xl leading-relaxed px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 border border-rose-200 dark:border-rose-900/60">
+                  Part of the resource scan failed:{' '}
+                  {report.sharedTracing.scanErrors.map(e => `${e.part.toUpperCase()} in account ${e.accountId}: ${e.reason}`).join('; ')}. Press Refresh to try again.
+                </p>
+              )}
+              {report.sharedTracing && report.sharedTracing.accountsWithoutInventory.length > 0 && (
+                <p className="text-xs mt-2 max-w-2xl leading-relaxed px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-900/60">
+                  Resources of account{report.sharedTracing.accountsWithoutInventory.length > 1 ? 's' : ''}{' '}
+                  <strong className="font-mono">{report.sharedTracing.accountsWithoutInventory.join(', ')}</strong> are not listed, so their spend appears as service-level lines.
+                  Add a read-only role for {report.sharedTracing.accountsWithoutInventory.length > 1 ? 'them' : 'it'} under <strong>Settings → Linked AWS accounts</strong> to list each machine and bucket.
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs bg-white/80 dark:bg-slate-900/80 p-3 rounded-2xl border border-emerald-100 dark:border-emerald-900/60 shrink-0">
             <div>
-              <span className="text-slate-400 block text-[10px] font-semibold uppercase">Amazon Bill Total</span>
+              <span className="text-slate-400 block text-[10px] font-semibold uppercase">Cost Explorer Total</span>
               <span className="text-base font-black text-slate-900 dark:text-white">
                 {formatCurrency(report.totalOfficialBill)}
               </span>
             </div>
             <span className="text-slate-300 dark:text-slate-600 font-black">=</span>
-            <div>
-              <span className="text-slate-400 block text-[10px] font-semibold uppercase">Departments</span>
-              <span className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                {formatCurrency(report.totalDepartmentAllocated)}
-              </span>
-            </div>
-            <span className="text-slate-300 dark:text-slate-600 font-black">+</span>
-            <div>
-              <span className="text-slate-400 block text-[10px] font-semibold uppercase">Shared Platform</span>
-              <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
-                {formatCurrency(report.totalSharedPlatform)}
-              </span>
-            </div>
-            {report.taxesAndCredits !== 0 && (
+            {tcoViewMode === 'fully_loaded' ? (
+              <div>
+                <span className="text-slate-400 block text-[10px] font-semibold uppercase">Fully-Loaded Depts (100%)</span>
+                <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  {formatCurrency(report.totalFullyLoadedAllocated || (report.totalDepartmentAllocated + report.totalSharedPlatform))}
+                </span>
+              </div>
+            ) : (
               <>
+                <div>
+                  <span className="text-slate-400 block text-[10px] font-semibold uppercase">Departments</span>
+                  <span className="text-sm font-bold text-blue-600 dark:text-blue-400">
+                    {formatCurrency(report.totalDepartmentAllocated)}
+                  </span>
+                </div>
                 <span className="text-slate-300 dark:text-slate-600 font-black">+</span>
                 <div>
-                  <span className="text-slate-400 block text-[10px] font-semibold uppercase">Tax & Credits</span>
-                  <span className="text-sm font-bold text-slate-600 dark:text-slate-300">
-                    {formatCurrency(report.taxesAndCredits)}
+                  <span className="text-slate-400 block text-[10px] font-semibold uppercase">Shared Platform</span>
+                  <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
+                    {formatCurrency(report.totalSharedPlatform)}
                   </span>
                 </div>
               </>
@@ -368,11 +454,51 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
         </div>
       </div>
 
+      {/* View Mode Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1 print:hidden">
+        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center space-x-2">
+          <span>Cost Attribution View:</span>
+          <span className="text-[11px] font-normal normal-case text-slate-400 hidden md:inline">
+            {tcoViewMode === 'fully_loaded'
+              ? 'Showing 100% of bill bifurcated into departments (Direct + Shared Network + Shared Foundation)'
+              : 'Showing Direct Resource Spend + Shared Network, with Shared Platform as separate baseline'}
+          </span>
+        </div>
+        <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700 self-start sm:self-auto">
+          <button
+            onClick={() => setTcoViewMode('standard')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              tcoViewMode === 'standard'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Standard TCO
+          </button>
+          <button
+            onClick={() => setTcoViewMode('fully_loaded')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${
+              tcoViewMode === 'fully_loaded'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <span>⚡ Fully-Loaded TCO (incl. shared platform)</span>
+          </button>
+        </div>
+      </div>
+
       {/* Department Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 print:grid-cols-3 print:gap-3 gap-3.5 print-break-inside-avoid">
-        {report.departments.map((dept) => {
+        {report.departments.filter(d => d.departmentId !== 'unallocated').map((dept) => {
           const colors = COLOR_CLASSES[dept.color] || COLOR_CLASSES.blue;
           const isSelected = activeDeptFilter === dept.departmentId;
+          const displayCost = tcoViewMode === 'fully_loaded'
+            ? (dept.fullyLoadedWithPlatformCost || dept.totalCost)
+            : dept.totalCost;
+          const displayPct = report.totalOfficialBill > 0
+            ? ((displayCost / report.totalOfficialBill) * 100).toFixed(1)
+            : '0.0';
 
           return (
             <div
@@ -388,7 +514,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 <div className="flex items-center justify-between">
                   <span className={`w-2.5 h-2.5 rounded-full ${colors.badge}`} />
                   <span className="text-[11px] font-bold text-slate-400">
-                    {dept.percentageOfBill.toFixed(1)}% of bill
+                    {displayPct}% of bill
                   </span>
                 </div>
 
@@ -406,19 +532,41 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 <div className="flex items-baseline justify-between">
                   <div>
                     <div className="text-lg font-black text-slate-900 dark:text-white">
-                      {formatCurrency(dept.totalCost)}
+                      {formatCurrency(displayCost)}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {tcoViewMode === 'fully_loaded' ? 'Direct + Net + Platform' : 'Direct + Shared Net'}
                     </div>
                     {dept.allocatedSharedNetworkCost ? (
-                      <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                      <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold mt-0.5">
                         Direct {formatCurrency(dept.directCost || dept.totalCost)} + Net {formatCurrency(dept.allocatedSharedNetworkCost)}
                       </div>
                     ) : null}
                   </div>
-                  {dept.budget && (
-                    <span className="text-[11px] font-semibold text-slate-400">
-                      / {formatCurrency(dept.budget, 0)} limit
-                    </span>
-                  )}
+                  <div className="flex items-center space-x-1">
+                    {dept.budget ? (
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        / {formatCurrency(dept.budget, 0)} limit
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const targetDef = departmentsList.find((d) => d.id === dept.departmentId);
+                        setEditingDeptId(dept.departmentId);
+                        setNewDeptName(dept.departmentName);
+                        setNewDeptDesc(dept.description);
+                        setNewDeptColor(targetDef?.color || 'blue');
+                        setNewDeptBudget(dept.budget !== undefined ? dept.budget.toString() : '50');
+                        setShowConfigModal(true);
+                      }}
+                      className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                      title={`Edit monthly budget limit for ${dept.departmentName}`}
+                    >
+                      <Edit2 className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
 
                 {dept.budget && (
@@ -492,10 +640,14 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
             <div className="mt-4 pt-3 border-t border-rose-100 dark:border-rose-900/40">
               <div className="text-lg font-black text-rose-700 dark:text-rose-300">
-                {formatCurrency(report.unallocatedResources.reduce((acc, r) => acc + r.totalCost, 0))}
+                {formatCurrency(
+                  report.unallocatedResources.reduce((acc, r) => acc + r.totalCost, 0) +
+                    (report.unallocatedSharedNetworkCost || 0) +
+                    (tcoViewMode === 'fully_loaded' ? report.unallocatedSharedPlatformCost || 0 : 0)
+                )}
               </div>
               <div className="text-[10px] text-rose-600 font-semibold mt-0.5">
-                {report.unallocatedResources.length} unassigned items
+                {report.unallocatedResources.length} unassigned items{tcoViewMode === 'fully_loaded' ? ' · fully loaded' : ' · direct + shared net'}
               </div>
             </div>
           </div>
@@ -520,12 +672,12 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  100% itemized origin tracing for NAT Gateways, Inter-AZ replication, internet egress, Route 53 DNS, and public IPv4 addresses with departmental allocation.
+                  Network services (VPC, data transfer, DNS, load balancing) that are not tagged to one department, split in proportion to each department's direct spend.
                 </p>
               </div>
             </div>
             <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60 shrink-0">
-              ✓ Zero Untraced Network Spend
+              Split by direct spend
             </div>
           </div>
 
@@ -582,8 +734,8 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       )}
 
       {/* Filter and Search Bar */}
-      <div className="p-4 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3 print:hidden">
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+      <div className="p-4 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto min-w-0">
           <div className="flex items-center space-x-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold">
             <button
               onClick={() => setActiveDeptFilter('all')}
@@ -595,7 +747,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             >
               All Departments ({allResources.length})
             </button>
-            {report.departments.map((d) => (
+            {report.departments.filter(d => d.departmentId !== 'unallocated').map((d) => (
               <button
                 key={d.departmentId}
                 onClick={() => setActiveDeptFilter(d.departmentId)}
@@ -608,6 +760,21 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 {d.departmentName.split(' ')[0]} ({d.resourceCount})
               </button>
             ))}
+            {report.unallocatedResources && report.unallocatedResources.length > 0 && (
+              <button
+                onClick={() => setActiveDeptFilter(activeDeptFilter === 'unallocated' ? 'all' : 'unallocated')}
+                className={`px-3 py-1.5 rounded-xl transition-all font-bold flex items-center space-x-1.5 ${
+                  activeDeptFilter === 'unallocated'
+                    ? 'bg-rose-500 text-white shadow-sm font-black ring-2 ring-rose-400'
+                    : 'text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                }`}
+              >
+                <span>⚠️ Unallocated</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 font-bold">
+                  {report.unallocatedResources.length}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold">
@@ -627,7 +794,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
           </div>
         </div>
 
-        <div className="relative w-full md:w-72">
+        <div className="relative w-full xl:w-72">
           <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
@@ -647,26 +814,29 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
               Itemized Resource Total Cost of Ownership (TCO)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Showing {filteredResources.length} resources with combined compute, storage, and networking charges. Click any row for formula details.
+              Showing {filteredResources.length} resources. "Shared & tax" is each resource's traced share of shared services and tax; "Fully loaded" is what the resource really costs. Click any row for the breakdown.
             </p>
           </div>
           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            Filtered Total: <strong className="text-slate-900 dark:text-white">{formatCurrency(filteredResources.reduce((acc, r) => acc + r.totalCost, 0))}</strong>
+            Filtered: direct <strong className="text-slate-900 dark:text-white">{formatCurrency(filteredResources.reduce((acc, r) => acc + r.totalCost, 0))}</strong>
+            {' · '}fully loaded <strong className="text-emerald-700 dark:text-emerald-400">{formatCurrency(filteredResources.reduce((acc, r) => acc + (r.fullyLoadedCost ?? r.totalCost), 0))}</strong>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs min-w-[800px]">
+          <table className="w-full text-left text-xs min-w-[1000px]">
             <thead className="bg-slate-50/75 dark:bg-slate-800/60 text-slate-400 font-bold uppercase tracking-wider text-[10px] border-b border-slate-100 dark:border-slate-700">
               <tr>
-                <th className="py-3 px-4 w-[26%] print:w-[28%]">Resource & Machine Name</th>
-                <th className="py-3 px-4 w-[18%] print:w-[18%]">Assigned Department</th>
-                <th className="py-3 px-3 w-[7%] print:w-[7%]">Type</th>
-                <th className="py-3 px-3 text-right w-[9%] print:w-[9%]">Compute ({activeConfig.symbol})</th>
-                <th className="py-3 px-3 text-right w-[9%] print:w-[9%]">Storage ({activeConfig.symbol})</th>
-                <th className="py-3 px-3 text-right w-[10%] print:w-[10%]">Network & IP ({activeConfig.symbol})</th>
-                <th className="py-3 px-3 text-right w-[7%] print:w-[7%]">Other ({activeConfig.symbol})</th>
-                <th className="py-3 px-4 text-right w-[14%] print:w-[12%]">Combined Total</th>
+                <th className="py-3 px-4 w-[24%] print:w-[26%]">Resource & Machine Name</th>
+                <th className="py-3 px-4 w-[17%] print:w-[17%]">Assigned Department</th>
+                <th className="py-3 px-3 w-[6%] print:w-[6%]">Type</th>
+                <th className="py-3 px-3 text-right w-[8%] print:w-[8%]">Compute ({activeConfig.symbol})</th>
+                <th className="py-3 px-3 text-right w-[8%] print:w-[8%]">Storage ({activeConfig.symbol})</th>
+                <th className="py-3 px-3 text-right w-[8%] print:w-[8%]">Network & IP ({activeConfig.symbol})</th>
+                <th className="py-3 px-3 text-right w-[6%] print:w-[6%]">Other ({activeConfig.symbol})</th>
+                <th className="py-3 px-3 text-right w-[8%] print:w-[8%]">Direct</th>
+                <th className="py-3 px-3 text-right w-[7%] print:w-[7%]">Shared & tax</th>
+                <th className="py-3 px-4 text-right w-[9%] print:w-[9%]">Fully loaded</th>
                 <th className="py-3 px-3 text-center w-[4%] print:hidden">Breakdown</th>
               </tr>
             </thead>
@@ -677,7 +847,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
                 return (
                   <React.Fragment key={res.resourceId}>
-                    <tr className="hover:bg-slate-50/60 dark:hover:bg-slate-750/50 transition-colors print-row-avoid">
+                    <tr className={`hover:bg-slate-50/60 dark:hover:bg-slate-750/50 transition-colors print-row-avoid ${res.departmentId === 'unallocated' ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''}`}>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center space-x-2.5">
                           <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 shrink-0">
@@ -720,15 +890,22 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                         <div className="flex items-center space-x-2">
                           <select
                             value={res.departmentId}
-                            onChange={(e) => handleAssignDepartment(res.resourceId, e.target.value)}
+                            onChange={(e) => handleAssignDepartment(res.resourceId, e.target.value, res.resourceName)}
                             className={`text-xs font-bold rounded-xl px-2.5 py-1 border transition-colors cursor-pointer dark:bg-slate-800 print:hidden ${colors.bg} ${colors.text} ${colors.border}`}
                           >
-                            {report.departments.map((d) => (
-                              <option key={d.departmentId} value={d.departmentId} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">
-                                {d.departmentName}
-                              </option>
-                            ))}
-                            <option value="unallocated" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Unallocated / Review</option>
+                            {(departmentsList.length > 0
+                              ? departmentsList.map(d => ({ id: d.id, name: d.name }))
+                              : report.departments.map(d => ({ id: d.departmentId, name: d.departmentName }))
+                            )
+                              .filter(d => d.id !== 'unallocated')
+                              .map((d) => (
+                                <option key={d.id} value={d.id} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">
+                                  {d.name}
+                                </option>
+                              ))}
+                            <option value="unallocated" className="bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 font-bold">
+                              ⚠️ Unallocated / Review
+                            </option>
                           </select>
                           <div className="hidden print:block font-bold text-xs text-slate-900">
                             {res.departmentName}
@@ -764,12 +941,20 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                         {formatCurrency(res.otherCost)}
                       </td>
 
+                      <td className="py-3.5 px-3 text-right font-bold text-slate-900 dark:text-white">
+                        {formatCurrency(res.totalCost)}
+                      </td>
+
+                      <td className="py-3.5 px-3 text-right font-medium text-amber-700 dark:text-amber-400" title={(res.sharedBreakdown || []).map(b => `${b.pool}: ${b.amount.toFixed(2)}`).join('\n')}>
+                        {formatCurrency((res.fullyLoadedCost ?? res.totalCost) - res.totalCost)}
+                      </td>
+
                       <td className="py-3.5 px-4 text-right">
-                        <div className="text-sm font-black text-slate-900 dark:text-white">
-                          {formatCurrency(res.totalCost)}
+                        <div className="text-sm font-black text-emerald-700 dark:text-emerald-400">
+                          {formatCurrency(res.fullyLoadedCost ?? res.totalCost)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          ~{formatCurrency(res.monthlyRunRate)}/mo
+                          ~{formatCurrency(res.monthlyRunRate)}/mo direct
                         </div>
                       </td>
 
@@ -786,7 +971,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
                     {isExpanded && (
                       <tr className="bg-slate-50/90 dark:bg-slate-800/80 print:hidden">
-                        <td colSpan={9} className="p-4 pl-12 text-xs">
+                        <td colSpan={11} className="p-4 pl-12 text-xs">
                           <div className="p-4 rounded-2xl bg-white dark:bg-slate-750 border border-slate-200 dark:border-slate-700 space-y-2.5">
                             <div className="flex items-center space-x-2 text-slate-900 dark:text-white font-bold">
                               <Info className="w-4 h-4 text-orange-500" />
@@ -804,6 +989,52 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                                 {res.costFormula}
                               </div>
                             </div>
+
+                            {((res.sharedBreakdown?.length || 0) > 0 || (res.components?.length || 0) > 1) && (
+                              <div className="pt-2 border-t border-slate-100 dark:border-slate-700">
+                                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                                  Full cost of this resource{res.accountId ? ` (AWS account ${res.accountId})` : ''}:
+                                </span>
+                                <table className="w-full text-[11px]">
+                                  <tbody>
+                                    {(res.components && res.components.length > 0
+                                      ? res.components
+                                      : [{ label: 'Direct cost', amount: res.totalCost, basis: res.serviceName || '', exact: false, service: res.serviceName || '' }]
+                                    ).map((c, i) => (
+                                      <tr key={`c${i}`}>
+                                        <td className="py-0.5 pr-3 text-slate-700 dark:text-slate-200 font-semibold">
+                                          {i === 0 ? '' : '+ '}{c.label}
+                                          <span className={`ml-1.5 px-1 rounded text-[9px] font-bold uppercase ${c.exact ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'}`}>
+                                            {c.exact ? 'exact' : 'estimate'}
+                                          </span>
+                                        </td>
+                                        <td className="py-0.5 pr-3 text-right font-mono font-bold text-slate-900 dark:text-white">{formatCurrency(c.amount)}</td>
+                                        <td className="py-0.5 text-slate-400">{c.basis}</td>
+                                      </tr>
+                                    ))}
+                                    <tr className="border-b border-slate-100 dark:border-slate-700">
+                                      <td className="py-1 pr-3 font-bold text-slate-900 dark:text-white">= Direct cost</td>
+                                      <td className="py-1 pr-3 text-right font-mono font-black text-slate-900 dark:text-white">{formatCurrency(res.totalCost)}</td>
+                                      <td className="py-1 text-slate-400">
+                                        Compute {formatCurrency(res.computeCost)} · Storage {formatCurrency(res.storageCost)} · Network {formatCurrency(res.networkingCost)} · Other {formatCurrency(res.otherCost)}
+                                      </td>
+                                    </tr>
+                                    {res.sharedBreakdown!.map((b, i) => (
+                                      <tr key={i}>
+                                        <td className="py-0.5 pr-3 text-slate-600 dark:text-slate-300">+ {b.pool}</td>
+                                        <td className="py-0.5 pr-3 text-right font-mono text-amber-700 dark:text-amber-400">{formatCurrency(b.amount)}</td>
+                                        <td className="py-0.5 text-slate-400">{b.basis}</td>
+                                      </tr>
+                                    ))}
+                                    <tr className="border-t border-slate-100 dark:border-slate-700">
+                                      <td className="py-1 pr-3 font-bold text-slate-900 dark:text-white">= Fully loaded</td>
+                                      <td className="py-1 pr-3 text-right font-mono font-black text-emerald-700 dark:text-emerald-400">{formatCurrency(res.fullyLoadedCost ?? res.totalCost)}</td>
+                                      <td />
+                                    </tr>
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
 
                             {res.tags && Object.keys(res.tags).length > 0 && (
                               <div className="pt-2 border-t border-slate-100 dark:border-slate-700 flex flex-wrap gap-1.5 items-center">
@@ -830,7 +1061,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
               {filteredResources.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                  <td colSpan={11} className="py-8 text-center text-slate-400">
                     No resources match the selected department or search filter.
                   </td>
                 </tr>
@@ -893,8 +1124,125 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 <div className="text-[10px] text-slate-400 italic">
                   Why it's billed: {svc.nonTechnicalGuide}
                 </div>
+
+                {/* Department Bifurcation Attribution Pills */}
+                {svc.departmentAllocations && svc.departmentAllocations.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <span>Bifurcated Department Share:</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">Sum of each resource's traced share</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {svc.departmentAllocations.filter((a) => a.allocatedCost > 0).map((alloc) => {
+                        const colors = COLOR_CLASSES[alloc.departmentColor] || COLOR_CLASSES.blue;
+                        return (
+                          <span
+                            key={alloc.departmentId}
+                            title={alloc.allocationBasis}
+                            className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg text-[10px] font-bold ${colors.bg} ${colors.text} border ${colors.border}`}
+                          >
+                            <span>{alloc.departmentName.split(' ')[0]}:</span>
+                            <span>{formatCurrency(alloc.allocatedCost)} ({alloc.allocatedPercentage}%)</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
+          </div>
+
+          {/* Foundation Platform Allocation Matrix Table */}
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                  Shared Foundation Department Allocation Matrix
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Executive cross-tabulation showing how each shared foundation service is attributed to departments with zero unallocated variance.
+                </p>
+              </div>
+              <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/60">
+                Attributed to departments (incl. balancing adj.)
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-2xl border border-slate-200/80 dark:border-slate-700/80">
+              <table className="w-full text-left text-xs min-w-[700px]">
+                <thead className="bg-slate-100/70 dark:bg-slate-750/50 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th className="py-2.5 px-3">Foundation Service</th>
+                    <th className="py-2.5 px-3 text-right">Total Cost</th>
+                    {report.departments.map((d) => (
+                      <th key={d.departmentId} className="py-2.5 px-3 text-right">
+                        {d.departmentName.split(' ')[0]}
+                      </th>
+                    ))}
+                    {(report.unallocatedSharedPlatformCost || 0) !== 0 && <th className="py-2.5 px-3 text-right text-rose-500">Unallocated</th>}
+                    <th className="py-2.5 px-3">FinOps Allocation Key</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60 bg-white dark:bg-slate-800/60">
+                  {report.sharedPlatformServices.map((svc, sIdx) => (
+                    <tr key={sIdx} className="hover:bg-slate-50/60 dark:hover:bg-slate-750/40 transition-colors">
+                      <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
+                        {svc.serviceName}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-black text-amber-600 dark:text-amber-400 font-mono">
+                        {formatCurrency(svc.cost)}
+                      </td>
+                      {report.departments.map((d) => {
+                        const alloc = svc.departmentAllocations?.find((a) => a.departmentId === d.departmentId);
+                        return (
+                          <td key={d.departmentId} className="py-2.5 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                            {alloc && alloc.allocatedCost > 0 ? (
+                              <div>
+                                <span className="font-bold">{formatCurrency(alloc.allocatedCost)}</span>
+                                <span className="text-[10px] text-slate-400 block">{alloc.allocatedPercentage}%</span>
+                              </div>
+                            ) : (
+                              <span className="text-slate-300 dark:text-slate-600">-</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                      {(report.unallocatedSharedPlatformCost || 0) !== 0 && (
+                        <td className="py-2.5 px-3 text-right font-mono text-rose-600 dark:text-rose-400">
+                          {formatCurrency(svc.departmentAllocations?.find((a) => a.departmentId === 'unallocated')?.allocatedCost || 0)}
+                        </td>
+                      )}
+                      <td className="py-2.5 px-3 text-[11px] text-slate-500 dark:text-slate-400">
+                        {svc.departmentAllocations?.[0]?.allocationBasis || 'Proportional to direct spend'}
+                      </td>
+                    </tr>
+                  ))}
+                  {/* Totals Row */}
+                  <tr className="border-t-2 border-slate-300 dark:border-slate-600 font-black bg-slate-50 dark:bg-slate-750/70">
+                    <td className="py-2.5 px-3 uppercase text-slate-900 dark:text-white">
+                      Total Shared Foundation
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-amber-600 dark:text-amber-400 font-mono">
+                      {formatCurrency(report.totalSharedPlatform)}
+                    </td>
+                    {report.departments.map((d) => (
+                      <td key={d.departmentId} className="py-2.5 px-3 text-right text-slate-900 dark:text-white font-mono">
+                        {formatCurrency(d.allocatedSharedPlatformCost || 0)}
+                      </td>
+                    ))}
+                    {(report.unallocatedSharedPlatformCost || 0) !== 0 && (
+                      <td className="py-2.5 px-3 text-right text-rose-600 dark:text-rose-400 font-mono">
+                        {formatCurrency(report.unallocatedSharedPlatformCost || 0)}
+                      </td>
+                    )}
+                    <td className="py-2.5 px-3 text-[11px] text-emerald-600 dark:text-emerald-400">
+                      Remaining variance {formatCurrency(report.reconciliationVariance || 0)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -917,6 +1265,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                   setShowConfigModal(false);
                   setEditingDeptId(null);
                 }}
+                aria-label="Close configuration modal"
                 className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
               >
                 ✕
@@ -939,8 +1288,13 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                       <div className="flex items-center space-x-3">
                         <span className={`w-3 h-3 rounded-full ${colors.badge}`} />
                         <div>
-                          <div className="font-extrabold text-xs text-slate-900 dark:text-white">
-                            {dept.name}
+                          <div className="flex items-center space-x-2">
+                            <span className="font-extrabold text-xs text-slate-900 dark:text-white">
+                              {dept.name}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                              Budget: ${dept.budget !== undefined ? dept.budget : 50}/mo
+                            </span>
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             {dept.description} • {dept.allocationRules?.length || 0} matching rules
@@ -955,9 +1309,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                             setNewDeptName(dept.name);
                             setNewDeptDesc(dept.description);
                             setNewDeptColor(dept.color);
+                            setNewDeptBudget(dept.budget !== undefined ? dept.budget.toString() : '50');
                           }}
                           className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                          title="Edit department"
+                          title="Edit department and budget"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -978,10 +1333,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             {/* Create or Edit Form */}
             <form onSubmit={handleCreateOrUpdateDept} className="p-4 rounded-2xl bg-slate-100/70 dark:bg-slate-750 border border-slate-200 dark:border-slate-700 space-y-3">
               <span className="text-xs font-black text-slate-900 dark:text-white block">
-                {editingDeptId ? 'Edit Department' : 'Add New Custom Department'}
+                {editingDeptId ? 'Edit Department & Budget' : 'Add New Custom Department & Budget'}
               </span>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase">Department Name</label>
                   <input
@@ -992,6 +1347,25 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                     onChange={(e) => setNewDeptName(e.target.value)}
                     className="w-full px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Monthly Budget Limit ($)</label>
+                  <div className="relative">
+                    <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-xs font-bold text-slate-400">
+                      $
+                    </span>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      required
+                      placeholder="50"
+                      value={newDeptBudget}
+                      onChange={(e) => setNewDeptBudget(e.target.value)}
+                      className="w-full pl-6 pr-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white font-bold"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -1054,6 +1428,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                       setEditingDeptId(null);
                       setNewDeptName('');
                       setNewDeptDesc('');
+                      setNewDeptBudget('50');
                     }}
                     className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-600 dark:text-slate-300"
                   >

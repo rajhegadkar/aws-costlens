@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, FileText, FileJson, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { DashboardOverview, ServiceCostItem } from '../../shared/types.js';
+import { useCurrency } from '../context/CurrencyContext.js';
 
 interface ExportPageProps {
   overview: DashboardOverview;
@@ -24,6 +25,7 @@ export const ExportPage: React.FC<ExportPageProps> = ({
   services,
   selectedMonth
 }) => {
+  const { activeConfig, convertAmount } = useCurrency();
   const [downloading, setDownloading] = useState(false);
   const [exportedFormat, setExportedFormat] = useState<string | null>(null);
 
@@ -33,13 +35,14 @@ export const ExportPage: React.FC<ExportPageProps> = ({
 
   const handleDownloadCsv = () => {
     setDownloading(true);
-    let csv = 'Service Name,Current Month ($),Previous Month ($),Change ($),Change (%),% of Total,Category,Description\n';
+    const sym = activeConfig.symbol;
+    let csv = `Service Name,Current Month (${sym}),Previous Month (${sym}),Change (${sym}),Change (%),% of Total,Category,Description\n`;
     for (const s of services) {
       csv += [
         escapeCsvField(s.serviceName),
-        escapeCsvField(s.currentMonth),
-        escapeCsvField(s.previousMonth),
-        escapeCsvField(s.changeAmount),
+        escapeCsvField(convertAmount(s.currentMonth).toFixed(2)),
+        escapeCsvField(convertAmount(s.previousMonth).toFixed(2)),
+        escapeCsvField(convertAmount(s.changeAmount).toFixed(2)),
         escapeCsvField(`${s.changePercent}%`),
         escapeCsvField(`${s.percentOfTotal}%`),
         escapeCsvField(s.category),

@@ -51,8 +51,8 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
         return matchesSearch && matchesCategory;
       })
       .sort((a, b) => {
-        let valA: any = a[sortField];
-        let valB: any = b[sortField];
+        const valA: any = a[sortField];
+        const valB: any = b[sortField];
         if (typeof valA === 'string') {
           return sortAsc ? valA.localeCompare(valB) : valB.localeCompare(valA);
         }
@@ -82,7 +82,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
       </div>
 
       {/* Filter & Search Bar */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
+      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4 print:hidden">
         {/* Search */}
         <div className="relative w-full md:w-80">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -90,6 +90,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            aria-label="Filter services by name or description"
             placeholder="Filter by service name or description..."
             className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700/50 border border-transparent focus:border-brand-500 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
           />
@@ -174,12 +175,19 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                     <ArrowUpDown className="w-3.5 h-3.5 opacity-60" />
                   </div>
                 </th>
-                <th className="py-3.5 px-4 text-center">Explain</th>
-                <th className="py-3.5 px-4 text-center">Drill Down</th>
+                <th className="py-3.5 px-4 text-center print:hidden">Explain</th>
+                <th className="py-3.5 px-4 text-center print:hidden">Drill Down</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-              {filteredServices.map((s) => {
+              {filteredServices.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-12 text-center text-slate-400 dark:text-slate-500 font-medium">
+                    No matching services found for &quot;{searchTerm || selectedCategory}&quot;
+                  </td>
+                </tr>
+              ) : (
+                filteredServices.map((s) => {
                 const isIncrease = s.changeAmount > 0;
                 return (
                   <tr
@@ -214,7 +222,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                             : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
                         }`}
                       >
-                        {isIncrease ? `+${formatCurrency(s.changeAmount)}` : `-${formatCurrency(Math.abs(s.changeAmount))}`}
+                        {Math.abs(s.changeAmount) < 0.005 ? formatCurrency(0) : isIncrease ? `+${formatCurrency(s.changeAmount)}` : `−${formatCurrency(Math.abs(s.changeAmount))}`}
                       </span>
                     </td>
                     <td className="py-4 px-3 text-right">
@@ -231,7 +239,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                     <td className="py-4 px-3 text-right font-bold text-slate-800 dark:text-slate-200">
                       {s.percentOfTotal}%
                     </td>
-                    <td className="py-4 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                    <td className="py-4 px-4 text-center print:hidden" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() =>
                           setExplainModal({
@@ -246,14 +254,14 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                         <HelpCircle className="w-4 h-4" />
                       </button>
                     </td>
-                    <td className="py-4 px-4 text-center">
+                    <td className="py-4 px-4 text-center print:hidden">
                       <div className="inline-flex p-1.5 rounded-xl text-slate-400 group-hover:text-brand-600 group-hover:bg-brand-50 dark:group-hover:bg-brand-950/40 transition-colors">
                         <ChevronRight className="w-4 h-4" />
                       </div>
                     </td>
                   </tr>
                 );
-              })}
+              }))}
             </tbody>
           </table>
         </div>

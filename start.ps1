@@ -36,10 +36,10 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
 
 # 3. Check for .env file
 if (-not (Test-Path ".env")) {
-    if (Test-Path ".env.example") {
-        Write-Host "[INFO] Creating .env from .env.example..." -ForegroundColor Cyan
-        Copy-Item ".env.example" ".env"
-        Write-Host "[NOTICE] Created .env file. Review credentials if needed." -ForegroundColor Yellow
+    node scripts/init-env.cjs
+    if ($LASTEXITCODE -ne 0) {
+        Read-Host "Press Enter to exit"
+        exit 1
     }
 }
 
@@ -56,7 +56,7 @@ if (-not (Test-Path "node_modules")) {
 
 # 5. Check for production build
 $hasFrontend = Test-Path "dist/index.html"
-$hasServer = Test-Path "dist/server/server/index.js"
+$hasServer = Test-Path "dist-server/server/index.js"
 
 if (-not $hasFrontend -or -not $hasServer) {
     Write-Host "[INFO] Building production bundle..." -ForegroundColor Cyan
@@ -73,26 +73,10 @@ Write-Host "=======================================================" -Foreground
 Write-Host "[SUCCESS] Starting AWS CostLens Server..." -ForegroundColor Green
 Write-Host "  * Local Access:   http://localhost:4000" -ForegroundColor Cyan
 
-# Detect active LAN IPs safely
-try {
-    $lanIps = Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -and $_.DefaultIPGateway } |
-        ForEach-Object { $_.IPAddress[0] }
-
-    if ($lanIps) {
-        foreach ($ip in $lanIps) {
-            $url = "http://" + $ip + ":4000"
-            Write-Host "  * LAN Network:    $url (Open from phones/tablets on Wi-Fi)" -ForegroundColor Yellow
-        }
-    }
-} catch {
-    # Ignore network query failures on restricted systems
-}
 
 Write-Host ""
-Write-Host "[INFO] Default Dashboard Login:" -ForegroundColor White
-Write-Host "       Username: admin" -ForegroundColor Yellow
-Write-Host "       Password: admin123" -ForegroundColor Yellow
+Write-Host "[INFO] Sign in with APP_ADMIN_USER / APP_ADMIN_PASSWORD from your .env file." -ForegroundColor White
+Write-Host "  * LAN access is off by default (HOST=127.0.0.1). See README to enable it safely." -ForegroundColor Gray
 Write-Host "=======================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Press Ctrl+C in this terminal window to stop the server anytime." -ForegroundColor Gray

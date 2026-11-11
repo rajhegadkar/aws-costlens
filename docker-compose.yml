@@ -4,18 +4,20 @@ services:
     container_name: aws-costlens
     restart: unless-stopped
     ports:
-      - "4000:4000"
+      # Published on this computer only. Change to "4000:4000" for LAN access, and put TLS in front.
+      - "127.0.0.1:4000:4000"
     environment:
       - PORT=4000
       - HOST=0.0.0.0
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_PROFILE=${AWS_PROFILE:-}
       - AWS_REGION=${AWS_REGION:-us-east-1}
       - APP_ADMIN_USER=${APP_ADMIN_USER:-admin}
-      - APP_ADMIN_PASSWORD=${APP_ADMIN_PASSWORD:-admin123}
-      - JWT_SECRET=${JWT_SECRET:-aws-costlens-secure-local-session-2026}
+      # v3.1: no default password. The container starts on 0.0.0.0, so a strong password is required.
+      - APP_ADMIN_PASSWORD=${APP_ADMIN_PASSWORD:?Set APP_ADMIN_PASSWORD (10+ characters) in .env}
+      - FX_RATES=${FX_RATES:-}
+      - FX_RATES_AS_OF=${FX_RATES_AS_OF:-}
+      - CACHE_TTL_MS=${CACHE_TTL_MS:-3600000}
     volumes:
-      - ~/.aws:/root/.aws:ro
+      # Prefer AWS SSO / role profiles from ~/.aws over long-lived access keys
+      - ~/.aws:/home/node/.aws:ro
       - ./data:/app/data
-

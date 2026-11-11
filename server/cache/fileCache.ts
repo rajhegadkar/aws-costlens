@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { APP_VERSION } from '../../shared/version.js';
 
 interface CacheEntry<T> {
   key: string;
@@ -16,7 +17,10 @@ export interface CacheStats {
   cacheFilePath: string;
 }
 
+const DEFAULT_MAX_ENTRIES = Number(process.env.CACHE_MAX_ENTRIES) || 500;
+
 export class FileCache {
+  private maxEntries: number = DEFAULT_MAX_ENTRIES;
   private cacheFilePath: string;
   private memoryCache: Map<string, CacheEntry<any>> = new Map();
   private defaultTtlMs: number;
@@ -47,9 +51,16 @@ export class FileCache {
       if (fs.existsSync(this.cacheFilePath)) {
         const raw = fs.readFileSync(this.cacheFilePath, 'utf-8');
         const parsed = JSON.parse(raw);
+        // v3.2.2: results cached by another app version may have been calculated differently
+        // (rounding, allocation), so they are not reused after an upgrade
+        if (parsed && typeof parsed === 'object' && parsed.__appVersion !== APP_VERSION) {
+          console.log(`[CACHE] Cache was written by ${parsed.__appVersion || 'an older version'}; starting fresh for ${APP_VERSION}.`);
+          return;
+        }
         if (parsed && typeof parsed === 'object') {
           let latestTs = 0;
           for (const [k, v] of Object.entries(parsed)) {
+            if (k === '__appVersion') continue;
             const entry = v as CacheEntry<any>;
             if (entry && typeof entry === 'object' && 'data' in entry) {
               this.memoryCache.set(k, entry);
@@ -86,7 +97,7 @@ export class FileCache {
     }
     this.isWriting = true;
     try {
-      const obj: Record<string, any> = {};
+      const obj: Record<string, any> = { __appVersion: APP_VERSION };
       for (const [k, v] of this.memoryCache.entries()) {
         obj[k] = v;
       }
@@ -97,7 +108,7 @@ export class FileCache {
     } catch (err) {
       // Fallback to direct write if rename across devices or permissions fails
       try {
-        const obj: Record<string, any> = {};
+        const obj: Record<string, any> = { __appVersion: APP_VERSION };
         for (const [k, v] of this.memoryCache.entries()) {
           obj[k] = v;
         }
@@ -172,9 +183,20 @@ export class FileCache {
       timestamp: now,
       data
     };
+    this.memoryCache.delete(key); // re-insert so Map order reflects recency
     this.memoryCache.set(key, entry);
+    // v3.1: bound the cache so arbitrary keys cannot grow memory and the cache file without limit
+    while (this.memoryCache.size > this.maxEntries) {
+      const oldestKey = this.memoryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.memoryCache.delete(oldestKey);
+    }
     this.lastRefreshedTimestamp = now;
     this.scheduleSaveToDisk();
+  }
+
+  public setMaxEntries(max: number) {
+    this.maxEntries = Math.max(1, Math.floor(max));
   }
 
   public invalidate(keyPrefix?: string) {

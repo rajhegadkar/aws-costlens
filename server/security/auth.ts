@@ -1,15 +1,27 @@
 import crypto from 'node:crypto';
 import { Request, Response, NextFunction } from 'express';
 
-const DEFAULT_USER = 'admin';
-const DEFAULT_PASSWORD = 'admin123';
-const SECRET_KEY = process.env.JWT_SECRET || 'aws-costlens-secure-local-session-2026';
-const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const MAX_REVOKED_TOKENS = 5000;
+/**
+ * Local single-admin session authentication.
+ *
+ * v3.1 changes:
+ *  - Sessions are server-side only (opaque random tokens). The stateless HMAC fallback was removed,
+ *    so a logged-out token can never become valid again (previously it revived after a restart).
+ *  - Tokens are accepted ONLY from the Authorization header (no ?token= query string).
+ *  - Public-path matching is case-insensitive and relative to the /api mount point, closing the
+ *    upper-case path bypass (/API/...).
+ *  - Session lifetime reduced from 7 days to SESSION_HOURS (default 12h).
+ */
 
-// Map of active tokens: token -> { username, expiresAt }
+export const DEFAULT_USER = 'admin';
+export const DEFAULT_PASSWORD = 'admin123';
+
+const SESSION_HOURS = Math.min(Math.max(Number(process.env.SESSION_HOURS) || 12, 1), 168);
+const SESSION_DURATION_MS = SESSION_HOURS * 60 * 60 * 1000;
+const MAX_ACTIVE_SESSIONS = 1000;
+
+// token -> { username, expiresAt }
 const activeSessions = new Map<string, { username: string; expiresAt: number }>();
-const revokedTokens = new Set<string>();
 
 function pruneSessions() {
   const now = Date.now();
@@ -18,13 +30,11 @@ function pruneSessions() {
       activeSessions.delete(token);
     }
   }
-  if (revokedTokens.size > MAX_REVOKED_TOKENS) {
-    const excess = revokedTokens.size - MAX_REVOKED_TOKENS;
-    let i = 0;
-    for (const t of revokedTokens) {
-      if (i++ >= excess) break;
-      revokedTokens.delete(t);
-    }
+  // Hard cap: evict the oldest sessions first (Map preserves insertion order)
+  while (activeSessions.size >= MAX_ACTIVE_SESSIONS) {
+    const oldest = activeSessions.keys().next().value;
+    if (oldest === undefined) break;
+    activeSessions.delete(oldest);
   }
 }
 
@@ -34,78 +44,43 @@ function safeStringCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
+function getConfiguredCredentials() {
+  return {
+    user: (process.env.APP_ADMIN_USER || DEFAULT_USER).trim(),
+    password: (process.env.APP_ADMIN_PASSWORD || DEFAULT_PASSWORD).trim()
+  };
+}
+
 export function isUsingDefaultCredentials(): boolean {
-  const configuredUser = (process.env.APP_ADMIN_USER || process.env.APP_USERNAME || DEFAULT_USER).trim();
-  const configuredPass = (process.env.APP_ADMIN_PASSWORD || process.env.APP_PASSWORD || DEFAULT_PASSWORD).trim();
-  return configuredUser === DEFAULT_USER && configuredPass === DEFAULT_PASSWORD;
+  const { user, password } = getConfiguredCredentials();
+  return PLACEHOLDER_PASSWORDS.has(password) || (user === DEFAULT_USER && password.length < 8);
+}
+
+const PLACEHOLDER_PASSWORDS = new Set([DEFAULT_PASSWORD, 'change-me-to-a-long-passphrase']);
+
+export function isWeakPassword(): boolean {
+  const { password } = getConfiguredCredentials();
+  return PLACEHOLDER_PASSWORDS.has(password) || password.length < 10;
 }
 
 export function generateToken(username: string): string {
   pruneSessions();
-  const cleanUser = Buffer.from(username, 'utf-8').toString('base64url');
-  const payload = `${cleanUser}:${Date.now()}:${crypto.randomBytes(16).toString('hex')}`;
-  const signature = crypto.createHmac('sha256', SECRET_KEY).update(payload).digest('hex');
-  const token = Buffer.from(`${payload}:${signature}`).toString('base64url');
-
-  const expiresAt = Date.now() + SESSION_DURATION_MS;
-  activeSessions.set(token, { username, expiresAt });
-  revokedTokens.delete(token);
+  const token = crypto.randomBytes(32).toString('base64url');
+  activeSessions.set(token, { username, expiresAt: Date.now() + SESSION_DURATION_MS });
   return token;
 }
 
-export function verifyToken(token: string): { valid: boolean; username?: string } {
-  if (!token || typeof token !== 'string' || revokedTokens.has(token)) {
+export function verifyToken(token: string | undefined | null): { valid: boolean; username?: string } {
+  if (!token || typeof token !== 'string' || token.length > 256) {
     return { valid: false };
   }
-
-  // Check in-memory active session first
   const session = activeSessions.get(token);
-  if (session) {
-    if (Date.now() > session.expiresAt) {
-      activeSessions.delete(token);
-      return { valid: false };
-    }
-    return { valid: true, username: session.username };
-  }
-
-  // Stateless HMAC signature verification fallback
-  try {
-    const raw = Buffer.from(token, 'base64url').toString('utf-8');
-    const parts = raw.split(':');
-    if (parts.length !== 4) return { valid: false };
-
-    const [encodedUser, timestamp, salt, signature] = parts;
-    const payload = `${encodedUser}:${timestamp}:${salt}`;
-    const expectedSig = crypto.createHmac('sha256', SECRET_KEY).update(payload).digest('hex');
-
-    const sigBuf = Buffer.from(signature, 'utf-8');
-    const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-    if (sigBuf.length !== expectedBuf.length) {
-      return { valid: false };
-    }
-
-    if (crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-      const ts = parseInt(timestamp, 10);
-      if (Number.isNaN(ts)) return { valid: false };
-      const age = Date.now() - ts;
-      if (age >= 0 && age < SESSION_DURATION_MS) {
-        let username = encodedUser;
-        try {
-          const decoded = Buffer.from(encodedUser, 'base64url').toString('utf-8');
-          if (decoded && /^[\x20-\x7E]+$/.test(decoded)) {
-            username = decoded;
-          }
-        } catch {
-          // Keep original if legacy format
-        }
-        return { valid: true, username };
-      }
-    }
-  } catch {
+  if (!session) return { valid: false };
+  if (Date.now() > session.expiresAt) {
+    activeSessions.delete(token);
     return { valid: false };
   }
-
-  return { valid: false };
+  return { valid: true, username: session.username };
 }
 
 export function authenticateUser(
@@ -115,44 +90,49 @@ export function authenticateUser(
   if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
     return { success: false, error: 'Username and password are required' };
   }
-
-  const expectedUser = (process.env.APP_ADMIN_USER || process.env.APP_USERNAME || DEFAULT_USER).trim();
-  const expectedPassword = (process.env.APP_ADMIN_PASSWORD || process.env.APP_PASSWORD || DEFAULT_PASSWORD).trim();
-
-  const userMatch = safeStringCompare(username.trim(), expectedUser);
-  const passMatch = safeStringCompare(password.trim(), expectedPassword);
-
-  if (userMatch && passMatch) {
-    const token = generateToken(expectedUser);
-    return { success: true, token };
+  if (username.length > 128 || password.length > 256) {
+    return { success: false, error: 'Invalid username or password' };
   }
 
+  const { user, password: expectedPassword } = getConfiguredCredentials();
+  const userMatch = safeStringCompare(username.trim(), user);
+  const passMatch = safeStringCompare(password, expectedPassword);
+
+  if (userMatch && passMatch) {
+    return { success: true, token: generateToken(user) };
+  }
   return { success: false, error: 'Invalid username or password' };
 }
 
-export function invalidateToken(token: string) {
+export function invalidateToken(token: string | undefined | null) {
   if (!token) return;
   activeSessions.delete(token);
-  revokedTokens.add(token);
 }
 
+export function getBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const t = authHeader.slice(7).trim();
+    return t || null;
+  }
+  return null;
+}
+
+/** Paths (relative to the /api mount, lower-cased) that do not require a session. */
+const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify', '/auth/logout', '/config/fx']);
+
+/**
+ * Must be mounted at '/api' (app.use('/api', authMiddleware, apiRouter)).
+ * req.path is then relative to /api for every casing of the prefix, so /API/x and /api/x are
+ * treated identically. Unknown/odd paths default to REQUIRING auth.
+ */
 export function authMiddleware(req: Request, res: Response, next: NextFunction) {
-  const publicPaths = [
-    '/health',
-    '/api/auth/login',
-    '/api/auth/verify',
-    '/api/auth/logout',
-    '/api/auth/status',
-    '/api/security/audit'
-  ];
-  if (!req.path.startsWith('/api') || publicPaths.includes(req.path)) {
+  const relPath = (req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
+  if (PUBLIC_API_PATHS.has(relPath)) {
     return next();
   }
 
-  const authHeader = req.headers.authorization;
-  const token = (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null)
-    || (typeof req.query.token === 'string' ? req.query.token.trim() : null);
-
+  const token = getBearerToken(req);
   if (!token) {
     return res.status(401).json({ error: 'Authentication required. Please log in.' });
   }
@@ -164,4 +144,9 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
 
   (req as any).user = result.username;
   next();
+}
+
+/** Test helper: clear all sessions. */
+export function resetSessions() {
+  activeSessions.clear();
 }

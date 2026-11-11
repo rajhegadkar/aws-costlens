@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { copyText } from '../utils/clipboard.js';
+import { APP_VERSION } from '../../shared/version.js';
 import {
   Trash2,
   AlertTriangle,
@@ -22,20 +24,23 @@ import { useCurrency } from '../context/CurrencyContext.js';
 export const WasteHunterPage: React.FC = () => {
   const [report, setReport] = useState<WasteHunterReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filterType, setFilterType] = useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const { formatCurrency } = useCurrency();
+  const { formatCurrency, activeConfig, convertAmount } = useCurrency();
 
   const loadData = async (force = false) => {
     if (force) setRefreshing(true);
     else setLoading(true);
+    setError(null);
 
     try {
       const data = await fetchWasteHunterReport(force);
       setReport(data);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load waste hunter report:', err);
+      setError(err?.message || 'Failed to scan environment for cloud waste');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -46,15 +51,17 @@ export const WasteHunterPage: React.FC = () => {
     loadData(false);
   }, []);
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(text);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopy = async (text: string) => {
+    if (await copyText(text)) {
+      setCopiedId(text);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
   };
 
   const handleExportCsv = () => {
     if (!report) return;
-    let csv = 'Resource ID,Resource Name,Type,Region,Monthly Cost ($),Potential Monthly Savings ($),Severity,Recommended Remediation\n';
+    const sym = activeConfig.symbol;
+    let csv = `Resource ID,Resource Name,Type,Region,Monthly Cost (${sym}),Potential Monthly Savings (${sym}),Severity,Recommended Remediation\n`;
     for (const item of report.items) {
       const clean = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
       csv += [
@@ -62,8 +69,8 @@ export const WasteHunterPage: React.FC = () => {
         clean(item.name),
         clean(item.typeName),
         clean(item.region),
-        item.monthlyCost.toFixed(2),
-        item.savingsPotential.toFixed(2),
+        convertAmount(item.monthlyCost).toFixed(2),
+        convertAmount(item.savingsPotential).toFixed(2),
         item.severity.toUpperCase(),
         clean(item.nonTechnicalRemediation)
       ].join(',') + '\n';
@@ -117,7 +124,7 @@ export const WasteHunterPage: React.FC = () => {
               FinOps Waste Hunter
             </h1>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500 text-white">
-              V3.0
+              v{APP_VERSION}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -232,7 +239,19 @@ export const WasteHunterPage: React.FC = () => {
 
       {/* List of Waste Resources */}
       <div className="space-y-4">
-        {filteredItems.length === 0 ? (
+        {error && !report ? (
+          <div className="p-8 text-center bg-rose-50 dark:bg-rose-950/30 rounded-3xl border border-rose-200 dark:border-rose-800 space-y-3">
+            <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+            <h3 className="text-base font-bold text-rose-900 dark:text-rose-200">Waste Scan Incomplete</h3>
+            <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+            <button
+              onClick={() => loadData(true)}
+              className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+            >
+              Retry Waste Scan
+            </button>
+          </div>
+        ) : filteredItems.length === 0 ? (
           <div className="p-12 text-center bg-white dark:bg-slate-800 rounded-3xl border border-slate-200/80 dark:border-slate-700/80">
             <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
             <h3 className="text-base font-bold text-slate-900 dark:text-white">Zero Waste Detected in Category</h3>
@@ -264,6 +283,7 @@ export const WasteHunterPage: React.FC = () => {
                     <span>{item.name}</span>
                     <button
                       onClick={() => handleCopy(item.resourceId)}
+                      aria-label="Copy Resource ID"
                       className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
                       title="Copy Resource ID"
                     >

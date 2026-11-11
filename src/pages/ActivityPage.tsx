@@ -113,13 +113,14 @@ export const ActivityPage: React.FC = () => {
       )}
 
       {/* Filter and Search Bar */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
         <div className="flex items-center space-x-2 w-full sm:w-auto">
           <Filter className="w-4 h-4 text-slate-400" />
           <span className="text-xs text-slate-500">Filter user:</span>
           <select
             value={selectedUser}
             onChange={(e) => setSelectedUser(e.target.value)}
+            aria-label="Filter events by IAM user or role"
             className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 border-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="all">All Users & Roles</option>
@@ -137,6 +138,7 @@ export const ActivityPage: React.FC = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search actions or resource names"
             placeholder="Search action or resource name..."
             className="w-full pl-10 pr-4 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700/50 border border-transparent focus:border-brand-500 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
           />

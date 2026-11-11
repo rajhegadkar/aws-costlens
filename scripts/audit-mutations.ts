@@ -12,7 +12,7 @@ const FORBIDDEN_AWS_COMMAND_PATTERNS = [
   /\.send\(\s*new\s+(Create|Delete|Put|Update|Modify|Start|Stop|Reboot|Terminate|Attach|Detach|Authorize|Revoke)[A-Za-z0-9]+/
 ];
 
-const SCAN_DIRS = ['server', 'shared'];
+const SCAN_DIRS = ['server', 'shared', 'scripts', 'src'];
 let violations = 0;
 
 function scanDirectory(dirPath: string) {

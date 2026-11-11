@@ -1,6 +1,6 @@
 {
   "name": "aws-cost-explorer-local",
-  "version": "3.0.0",
+  "version": "3.2.4",
   "description": "Local, read-only AWS Cost Explorer dashboard for non-technical users",
   "private": true,
   "type": "module",
@@ -11,16 +11,20 @@
     "server:dev": "tsx watch server/index.ts",
     "server:build": "tsc -p tsconfig.server.json",
     "build": "npm run client:build && npm run server:build",
-    "start": "node dist/server/server/index.js",
+    "start": "node dist-server/server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "security:audit-mutations": "tsx scripts/audit-mutations.ts"
+    "security:audit-mutations": "tsx scripts/audit-mutations.ts",
+    "audit:deps": "npm audit --omit=dev --audit-level=high",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@aws-sdk/client-cloudtrail": "^3.1147.0",
+    "@aws-sdk/client-cloudwatch": "^3.1166.0",
     "@aws-sdk/client-cost-explorer": "^3.758.0",
     "@aws-sdk/client-ec2": "^3.758.0",
+    "@aws-sdk/client-invoicing": "^3.1166.0",
     "@aws-sdk/client-rds": "^3.758.0",
     "@aws-sdk/client-s3": "^3.758.0",
     "@aws-sdk/client-sts": "^3.758.0",
@@ -30,6 +34,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "lucide-react": "^1.16.0",
+    "puppeteer-core": "^25.17.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "recharts": "^2.15.1",
@@ -43,12 +48,22 @@
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "aws-sdk-client-mock": "^4.1.0",
     "concurrently": "^9.1.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^17.14.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
+    "typescript-eslint": "^8.72.2",
     "vite": "^6.2.0",
-    "vitest": "^3.0.7"
+    "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

@@ -4,12 +4,8 @@ import {
   DollarSign,
   TrendingUp,
   HelpCircle,
-  Layers,
-  Globe2,
-  Cpu,
-  HardDrive,
   Lightbulb,
-  ShieldCheck
+  AlertTriangle
 } from 'lucide-react';
 import { fetchServiceDetail } from '../api/client.js';
 import { ServiceDetailBreakdown } from '../../shared/types.js';
@@ -31,39 +27,65 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
   const { formatCurrency, activeConfig } = useCurrency();
   const [detail, setDetail] = useState<ServiceDetailBreakdown | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'subcategories' | 'usageTypes' | 'operations' | 'regions'>('subcategories');
   const [explainModalOpen, setExplainModalOpen] = useState(false);
 
-  useEffect(() => {
-    let isMounted = true;
+  const loadData = () => {
     setLoading(true);
+    setError(null);
     fetchServiceDetail(serviceName, selectedMonth)
       .then((data) => {
-        if (isMounted) {
-          setDetail(data);
-          setLoading(false);
-        }
+        setDetail(data);
+        setLoading(false);
       })
       .catch((err) => {
-        console.error(err);
-        if (isMounted) setLoading(false);
+        console.error('Failed to load service detail:', err);
+        setError(err.message || `Failed to analyze ${serviceName}`);
+        setLoading(false);
       });
+  };
 
-    return () => {
-      isMounted = false;
-    };
+  useEffect(() => {
+    loadData();
   }, [serviceName, selectedMonth]);
 
-  if (loading || !detail) {
+  if (loading) {
     return (
-      <div className="flex items-center justify-center p-12 text-slate-400">
-        <div className="animate-pulse flex flex-col items-center space-y-2">
+      <div className="flex items-center justify-center p-16 text-slate-400">
+        <div className="flex flex-col items-center space-y-3">
           <div className="w-8 h-8 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
-          <span className="text-xs">Analyzing {serviceName} spending dimensions...</span>
+          <span className="text-xs font-semibold">Analyzing {serviceName} spending dimensions...</span>
         </div>
       </div>
     );
   }
+
+  if (error && !detail) {
+    return (
+      <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Unable to Analyze Service Details</h3>
+        <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+        <div className="flex items-center justify-center space-x-3 pt-2">
+          <button
+            onClick={onBack}
+            className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs hover:bg-slate-50 transition-all shadow-sm"
+          >
+            Go Back
+          </button>
+          <button
+            onClick={loadData}
+            className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+          >
+            Retry Analysis
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!detail) return null;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -71,7 +93,8 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
       <div className="flex items-center space-x-3">
         <button
           onClick={onBack}
-          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+          aria-label="Back to services"
+          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors print:hidden"
           title="Back to services"
         >
           <ArrowLeft className="w-5 h-5" />
@@ -91,7 +114,7 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
         <MetricCard
           title="Current Month Spend"
           value={formatCurrency(detail.totalCost)}
-          subtitle={`Previous month: ${formatCurrency(detail.previousMonthCost)}`}
+          subtitle={`Same period last month: ${formatCurrency(detail.previousMonthCost)}`}
           changePercent={detail.changePercent}
           changeDirection={detail.changePercent > 0 ? 'up' : 'down'}
           icon={<DollarSign className="w-5 h-5 text-brand-500" />}
@@ -104,7 +127,7 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
         />
         <div
           onClick={() => setExplainModalOpen(true)}
-          className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-900 dark:text-amber-200 cursor-pointer hover:bg-amber-500/15 transition-all flex items-center justify-between"
+          className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-900 dark:text-amber-200 cursor-pointer hover:bg-amber-500/15 transition-all flex items-center justify-between print:hidden"
         >
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
@@ -151,7 +174,7 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
           </div>
 
           {/* Dimension Tabs */}
-          <div className="flex items-center space-x-1 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-xl">
+          <div className="flex items-center space-x-1 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-xl print:hidden">
             {[
               { id: 'subcategories', label: 'Components' },
               { id: 'usageTypes', label: 'Usage Types' },

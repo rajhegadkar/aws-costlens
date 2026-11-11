@@ -1,7 +1,8 @@
 import { DescribeVolumesCommand, DescribeAddressesCommand } from '@aws-sdk/client-ec2';
 import { getEc2Client, getCurrentRegion } from './awsClients.js';
 import { InventoryService } from './inventoryService.js';
-import { isDemoModeEnabled } from './costExplorerService.js';
+import { CostExplorerService } from './costExplorerService.js';
+import { LiveDataUnavailableError } from '../http.js';
 import { executeSafeReadOnlyOperation } from '../security/awsGuard.js';
 import { globalCache } from '../cache/fileCache.js';
 import {
@@ -22,16 +23,18 @@ export class WasteHunterService {
    * Strictly read-only: uses DescribeVolumes and DescribeAddresses.
    */
   public static async scanWaste(forceRefresh = false): Promise<WasteHunterReport> {
-    const cacheKey = 'waste_hunter_report';
+    const region = getCurrentRegion();
+    const cacheKey = `waste_hunter_report_${region}`;
     if (!forceRefresh) {
       const cached = globalCache.get<WasteHunterReport>(cacheKey, CACHE_TTL_MS);
       if (cached) return cached;
     }
 
-    if (isDemoModeEnabled()) {
-      const mockReport = this.getMockWasteReport();
-      globalCache.set(cacheKey, mockReport);
-      return mockReport;
+    // v3.1: use the effective demo state (manual switch OR failed credentials), and never cache
+    // sample data under the live cache key.
+    const auth = await CostExplorerService.getAuthStatus();
+    if (auth.isDemoMode) {
+      return { ...this.getMockWasteReport(), isDemoMode: true };
     }
 
     try {
@@ -181,17 +184,15 @@ export class WasteHunterService {
         console.warn('[WASTE HUNTER] Inventory integration fallback:', err.message);
       }
 
-      // If live AWS scans found 0 waste items (clean account or limited access), add demo/simulated items
-      if (items.length === 0) {
-        return this.getMockWasteReport();
-      }
-
+      // When live AWS scans complete with 0 waste items, report genuine zero-waste state
       const report = this.compileReport(items);
       globalCache.set(cacheKey, report);
       return report;
     } catch (err: any) {
-      console.warn('[WASTE HUNTER] Scan error, falling back to mock report:', err.message);
-      return this.getMockWasteReport();
+      console.warn('[WASTE HUNTER] Scan error:', err.message);
+      const stale = globalCache.getStale<WasteHunterReport>(cacheKey);
+      if (stale) return stale;
+      throw new LiveDataUnavailableError('the waste scan');
     }
   }
 

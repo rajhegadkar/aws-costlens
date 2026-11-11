@@ -11,6 +11,8 @@ interface ClientRateRecord {
   resetAt: number;
 }
 
+const MAX_TRACKED_CLIENTS = 10_000;
+
 const activeStores: Map<string, ClientRateRecord>[] = [];
 
 export function resetAllRateLimiters() {
@@ -44,17 +46,18 @@ export function createRateLimiter(options: RateLimiterOptions) {
   }
 
   return function rateLimiterMiddleware(req: Request, res: Response, next: NextFunction) {
-    const forwarded = req.headers['x-forwarded-for'];
-    const clientIp =
-      (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
-      req.ip ||
-      req.socket?.remoteAddress ||
-      'unknown';
+    // v3.1: never read X-Forwarded-For directly (client-controlled). req.ip honours Express
+    // 'trust proxy', which server/index.ts enables only when TRUST_PROXY is configured.
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
 
     const now = Date.now();
     let record = store.get(clientIp);
 
     if (!record || now >= record.resetAt) {
+      if (!record && store.size >= MAX_TRACKED_CLIENTS) {
+        const oldest = store.keys().next().value;
+        if (oldest !== undefined) store.delete(oldest);
+      }
       record = {
         count: 1,
         resetAt: now + windowMs
@@ -99,4 +102,22 @@ export const apiRateLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 300,
   message: 'API rate limit exceeded. Please slow down requests.'
+});
+
+/**
+ * v3.1: manual cache refreshes trigger paid Cost Explorer calls; cap them per client.
+ */
+export const refreshRateLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Too many manual refreshes. Cached data is still shown; please try again in a few minutes.'
+});
+
+/**
+ * v3.1: connecting an access key triggers an STS call; limit attempts per client.
+ */
+export const credentialRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Too many credential attempts. Please wait a few minutes and try again.'
 });

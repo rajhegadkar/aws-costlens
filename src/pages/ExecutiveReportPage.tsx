@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { APP_VERSION } from '../../shared/version.js';
 import {
   FileText,
   Printer,
@@ -18,7 +19,9 @@ import {
   fetchDepartmentBifurcation,
   fetchCostForecast,
   fetchWasteHunterReport,
-  fetchDashboardOverview
+  fetchDashboardOverview,
+  downloadExecutiveSummaryPdfBlob,
+  getAuthToken
 } from '../api/client.js';
 import {
   DepartmentBifurcationReport,
@@ -38,10 +41,12 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
   const [waste, setWaste] = useState<WasteHunterReport | null>(null);
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const { formatCurrency, activeConfig } = useCurrency();
+  const [error, setError] = useState<string | null>(null);
+  const { formatCurrency, activeConfig, convertAmount } = useCurrency();
 
-  useEffect(() => {
+  const loadData = () => {
     setLoading(true);
+    setError(null);
     Promise.all([
       fetchDepartmentBifurcation(selectedMonth),
       fetchCostForecast().catch(() => null),
@@ -57,8 +62,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
       })
       .catch((err) => {
         console.error('Failed to load executive report data:', err);
+        setError(err.message || 'Failed to generate Executive Presentation Report');
         setLoading(false);
       });
+  };
+
+  useEffect(() => {
+    loadData();
   }, [selectedMonth]);
 
   const handlePrint = () => {
@@ -67,13 +77,16 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
 
   const handleExportSummaryCsv = () => {
     if (!bifurcation) return;
-    let csv = `Department / Cost Center,Direct Compute (${activeConfig.symbol}),Direct Storage (${activeConfig.symbol}),Allocated Shared Network (${activeConfig.symbol}),Fully Loaded Cost (${activeConfig.symbol}),% of Bill,Budget Limit (${activeConfig.symbol}),Budget Used (%)\n`;
+    let csv = `Department / Cost Center,Direct Compute (${activeConfig.symbol}),Direct Storage (${activeConfig.symbol}),Allocated Shared Network (${activeConfig.symbol}),Standard TCO (${activeConfig.symbol}),Allocated Shared Platform (${activeConfig.symbol}),Fully Loaded Cost (${activeConfig.symbol}),% of Bill,Budget Limit (${activeConfig.symbol}),Budget Used (%)\n`;
     for (const d of bifurcation.departments) {
-      csv += `"${d.departmentName}",${d.computeCost.toFixed(2)},${d.storageCost.toFixed(2)},${(d.allocatedSharedNetworkCost || d.networkingCost).toFixed(2)},${d.totalCost.toFixed(2)},${d.percentageOfBill.toFixed(2)}%,${d.budget || ''},${d.budgetUsedPercent || ''}%\n`;
+      const fullyLoaded = convertAmount(d.fullyLoadedWithPlatformCost || d.totalCost).toFixed(2);
+      const fullyLoadedPct = bifurcation.totalOfficialBill > 0
+        ? (((d.fullyLoadedWithPlatformCost || d.totalCost) / bifurcation.totalOfficialBill) * 100).toFixed(2)
+        : d.percentageOfBill.toFixed(2);
+      csv += `"${d.departmentName}",${convertAmount(d.computeCost).toFixed(2)},${convertAmount(d.storageCost).toFixed(2)},${convertAmount(d.allocatedSharedNetworkCost || d.networkingCost).toFixed(2)},${convertAmount(d.totalCost).toFixed(2)},${convertAmount(d.allocatedSharedPlatformCost || 0).toFixed(2)},${fullyLoaded},${fullyLoadedPct}%,${d.budget ? convertAmount(d.budget).toFixed(2) : ''},${d.budgetUsedPercent || ''}%\n`;
     }
-    csv += `"Shared Platform Baseline (CloudWatch/KMS)",0.00,0.00,0.00,${bifurcation.totalSharedPlatform.toFixed(2)},${((bifurcation.totalSharedPlatform / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(2)}%,,\n`;
-    csv += `"Taxes & Surcharges",0.00,0.00,0.00,${bifurcation.taxesAndCredits.toFixed(2)},${((bifurcation.taxesAndCredits / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(2)}%,,\n`;
-    csv += `"TOTAL RECONCILED INVOICE",,,,${bifurcation.totalOfficialBill.toFixed(2)},100.00%,,\n`;
+    csv += `"Shared Platform Foundation (Included in Department Fully Loaded above)",0.00,0.00,0.00,${convertAmount(bifurcation.totalSharedPlatform).toFixed(2)},${convertAmount(bifurcation.totalSharedPlatform).toFixed(2)},[Allocated above],${((bifurcation.totalSharedPlatform / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(2)}%,,\n`;
+    csv += `"TOTAL (AWS COST EXPLORER, USD)",,,,${convertAmount(bifurcation.totalOfficialBill).toFixed(2)},,${convertAmount(bifurcation.totalOfficialBill).toFixed(2)},100.00%,,\n`;
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -85,14 +98,56 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
     document.body.removeChild(link);
   };
 
-  if (loading || !bifurcation) {
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+
+  const handleDownloadExecutiveSummaryPdf = async () => {
+    try {
+      setGeneratingPdf(true);
+      const blob = await downloadExecutiveSummaryPdfBlob(selectedMonth);
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const cleanMonth = selectedMonth && selectedMonth !== 'current' ? selectedMonth : 'current_period';
+      link.download = `AWS_Executive_Cost_Summary_${cleanMonth.replace(/[^a-zA-Z0-9-]/g, '_')}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+    } catch (err: any) {
+      console.error('Executive Summary PDF download failed, trying direct link fallback:', err);
+      // v3.1: no ?token= URL fallback (it leaked the session token into logs and history)
+      window.alert(`Download failed: ${(err as any)?.message || 'unknown error'}`);
+    } finally {
+      setGeneratingPdf(false);
+    }
+  };
+
+  if (loading) {
     return (
-      <div className="p-12 text-center text-slate-400 space-y-3">
+      <div className="p-16 text-center text-slate-400 space-y-3">
         <div className="w-8 h-8 border-2 border-brand-500 border-t-transparent rounded-full animate-spin mx-auto" />
         <div className="text-sm font-semibold">Generating Executive Presentation Report...</div>
       </div>
     );
   }
+
+  if (error && !bifurcation) {
+    return (
+      <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Unable to Generate Executive Report</h3>
+        <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+        <button
+          onClick={loadData}
+          className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+        >
+          Retry Report
+        </button>
+      </div>
+    );
+  }
+
+  if (!bifurcation) return null;
 
   const currentDateStr = new Date().toLocaleDateString('en-US', {
     month: 'long',
@@ -113,15 +168,33 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
               Executive Board Report & Presentation
             </h1>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-600 text-white">
-              V3.0
+              v{APP_VERSION}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            CFO and leadership-ready summary with department allocation, shared network traceability, and 100% reconciliation proof.
+            Leadership summary with department allocation, shared network traceability, and a disclosed allocation check against the AWS Cost Explorer total.
           </p>
         </div>
 
         <div className="flex items-center space-x-2 flex-wrap gap-y-2">
+          <button
+            onClick={handleDownloadExecutiveSummaryPdf}
+            disabled={generatingPdf}
+            className="flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs transition-all shadow-md hover:shadow-lg disabled:opacity-50"
+            title="Download branded server-rendered Executive Cost Summary PDF"
+          >
+            {generatingPdf ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                <span>Generating Executive Summary...</span>
+              </>
+            ) : (
+              <>
+                <FileText className="w-4 h-4" />
+                <span>📄 Download Executive Summary (PDF)</span>
+              </>
+            )}
+          </button>
           <button
             onClick={handleExportSummaryCsv}
             className="flex items-center space-x-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm"
@@ -170,13 +243,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
           <div className="text-left sm:text-right print:text-right space-y-1.5 shrink-0">
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-bold border border-emerald-200 dark:border-emerald-800">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>100% Mathematically Reconciled</span>
+              <span>{Math.abs(bifurcation.balancingAdjustment || 0) < 0.05 ? 'Attributed costs match the Cost Explorer total' : `Includes ${formatCurrency(Math.abs(bifurcation.balancingAdjustment || 0))} balancing adjustment`}</span>
             </div>
             <div className="text-[11px] text-slate-400 dark:text-slate-500">
-              Official AWS Invoice Reconciliation Variance: <strong className="text-emerald-600 dark:text-emerald-400 font-bold">$0.00</strong>
+              Source: AWS Cost Explorer (USD){bifurcation.isDemoMode ? ' • DEMO DATA' : ''} • Remaining variance: <strong className="font-bold">{formatCurrency(bifurcation.reconciliationVariance || 0)}</strong>
             </div>
             <div className="text-[9px] uppercase tracking-wider font-extrabold text-slate-400">
-              Confidential • Internal Financial Audit Only
+              Confidential • Internal Management Report
             </div>
           </div>
         </div>
@@ -185,13 +258,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
         <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-3.5 print:gap-2.5">
           <div className="p-4 print:p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Official AWS Bill
+              Cost Explorer Total
             </div>
             <div className="text-2xl print:text-xl font-black text-slate-900 dark:text-white mt-1">
               {formatCurrency(bifurcation.totalOfficialBill)}
             </div>
             <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Taxes: {formatCurrency(bifurcation.taxesAndCredits)}
+              Includes tax {formatCurrency(bifurcation.taxAmount ?? 0)} and credits {formatCurrency(bifurcation.creditsAmount ?? 0)}
             </div>
           </div>
 
@@ -245,102 +318,95 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
             <table className="w-full text-xs table-fixed">
               <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
                 <tr>
-                  <th className="py-2.5 px-3 text-left w-[26%]">Department / Cost Center</th>
-                  <th className="py-2.5 px-3 text-right w-[11%]">Compute</th>
-                  <th className="py-2.5 px-3 text-right w-[11%]">Storage (EBS/S3)</th>
-                  <th className="py-2.5 px-3 text-right w-[13%]">Shared Network</th>
-                  <th className="py-2.5 px-3 text-right w-[14%]">Fully-Loaded Total</th>
-                  <th className="py-2.5 px-3 text-right w-[10%]">% of Bill</th>
-                  <th className="py-2.5 px-3 text-center w-[15%]">Budget Status</th>
+                  <th className="py-2.5 px-3 text-left w-[24%]">Department / Cost Center</th>
+                  <th className="py-2.5 px-3 text-right w-[10%]">Compute</th>
+                  <th className="py-2.5 px-3 text-right w-[10%]">Storage</th>
+                  <th className="py-2.5 px-3 text-right w-[11%]">Shared Network</th>
+                  <th className="py-2.5 px-3 text-right w-[12%]">Shared Platform</th>
+                  <th className="py-2.5 px-3 text-right w-[13%]">Fully-Loaded Total</th>
+                  <th className="py-2.5 px-3 text-right w-[9%]">% of Bill</th>
+                  <th className="py-2.5 px-3 text-center w-[11%]">Budget Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {bifurcation.departments.map((dept) => (
-                  <tr key={dept.departmentId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white print:whitespace-normal">
-                      {dept.departmentName}
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {formatCurrency(dept.computeCost)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {formatCurrency(dept.storageCost)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-indigo-600 dark:text-indigo-400 font-semibold whitespace-nowrap">
-                      +{formatCurrency(dept.allocatedSharedNetworkCost || dept.networkingCost)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
-                      {formatCurrency(dept.totalCost)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">
-                      {dept.percentageOfBill.toFixed(1)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                      {dept.budget ? (
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          dept.budgetStatus === 'exceeded'
-                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200'
-                            : dept.budgetStatus === 'approaching_limit'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
-                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
-                        }`}>
-                          {dept.budgetUsedPercent}% of {formatCurrency(dept.budget)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 dark:text-slate-500 text-[10px]">No limit</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {bifurcation.departments.map((dept) => {
+                  const fullyLoaded = dept.fullyLoadedWithPlatformCost || dept.totalCost;
+                  const pct = bifurcation.totalOfficialBill > 0
+                    ? ((fullyLoaded / bifurcation.totalOfficialBill) * 100).toFixed(1)
+                    : dept.percentageOfBill.toFixed(1);
+                  return (
+                    <tr key={dept.departmentId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white print:whitespace-normal">
+                        {dept.departmentName}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {formatCurrency(dept.computeCost)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {formatCurrency(dept.storageCost)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-indigo-600 dark:text-indigo-400 font-semibold whitespace-nowrap">
+                        +{formatCurrency(dept.allocatedSharedNetworkCost || dept.networkingCost)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-amber-600 dark:text-amber-400 font-semibold whitespace-nowrap">
+                        +{formatCurrency(dept.allocatedSharedPlatformCost || 0)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
+                        {formatCurrency(fullyLoaded)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">
+                        {pct}%
+                      </td>
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        {dept.budget ? (
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            dept.budgetStatus === 'exceeded'
+                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200'
+                              : dept.budgetStatus === 'approaching_limit'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                          }`}>
+                            {dept.budgetUsedPercent}% of {formatCurrency(dept.budget)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-500 text-[10px]">No limit</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 
                 {/* Shared Platform Services row */}
                 <tr className="bg-slate-50/60 dark:bg-slate-800/30 font-semibold">
                   <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
-                    Shared Platform Baseline (CloudWatch, KMS, Fleet Telemetry)
+                    Shared platform (tax, support, monitoring, governance) — already split into the department totals above
                   </td>
                   <td className="py-2.5 px-3 text-right text-slate-400">—</td>
                   <td className="py-2.5 px-3 text-right text-slate-400">—</td>
                   <td className="py-2.5 px-3 text-right text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                  <td className="py-2.5 px-3 text-right font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
                     {formatCurrency(bifurcation.totalSharedPlatform)}
                   </td>
+                  <td className="py-2.5 px-3 text-right text-slate-400">—</td>
                   <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">
                     {((bifurcation.totalSharedPlatform / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(1)}%
                   </td>
-                  <td className="py-2.5 px-3 text-center text-slate-400 dark:text-slate-500 text-[10px]">
-                    Account Foundation
+                  <td className="py-2.5 px-3 text-center text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                    Split above
                   </td>
                 </tr>
 
-                {/* Taxes & Surcharges row */}
-                <tr className="bg-slate-50/60 dark:bg-slate-800/30 font-semibold">
-                  <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
-                    Taxes & Government Regulatory Surcharges
-                  </td>
-                  <td className="py-2.5 px-3 text-right text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                    {formatCurrency(bifurcation.taxesAndCredits)}
-                  </td>
-                  <td className="py-2.5 px-3 text-right text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">
-                    {((bifurcation.taxesAndCredits / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(1)}%
-                  </td>
-                  <td className="py-2.5 px-3 text-center text-slate-400 dark:text-slate-500 text-[10px]">
-                    Official Tax
-                  </td>
-                </tr>
               </tbody>
               <tfoot className="bg-slate-100 dark:bg-slate-800 font-black text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-600">
                 <tr>
-                  <td className="py-3 px-3">TOTAL RECONCILED INVOICE AMOUNT</td>
-                  <td className="py-3 px-3 text-right" colSpan={3}></td>
+                  <td className="py-3 px-3">TOTAL (AWS COST EXPLORER)</td>
+                  <td className="py-3 px-3 text-right" colSpan={4}></td>
                   <td className="py-3 px-3 text-right text-sm font-black text-brand-600 dark:text-brand-400 whitespace-nowrap">
                     {formatCurrency(bifurcation.totalOfficialBill)}
                   </td>
                   <td className="py-3 px-3 text-right whitespace-nowrap">100.0%</td>
                   <td className="py-3 px-3 text-center text-emerald-600 dark:text-emerald-400 font-bold text-[10px] whitespace-nowrap">
-                    ✓ EXACT ($0.00)
+                    Variance {formatCurrency(bifurcation.reconciliationVariance || 0)}
                   </td>
                 </tr>
               </tfoot>
@@ -413,7 +479,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
                       {formatCurrency(bifurcation.totalSharedNetworkCost || 80.10)}
                     </td>
                     <td className="py-2.5 px-3 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                      ✓ 100% Attributed to Departments
+                      Attributed to departments (incl. balancing adj.)
                     </td>
                   </tr>
                 </tfoot>
@@ -422,13 +488,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
           </div>
         )}
 
-        {/* Section 2: FinOps Immediate Savings Opportunities */}
+        {/* Section 3: FinOps Immediate Savings Opportunities */}
         {waste && waste.items.length > 0 && (
           <div className="space-y-3 print-break-inside-avoid">
             <div className="flex items-center space-x-2">
               <Trash2 className="w-5 h-5 text-rose-500" />
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                2. Immediate Cost Reduction Opportunities ({formatCurrency(waste.totalPotentialMonthlySavings)}/mo Recoverable)
+                3. Immediate Cost Reduction Opportunities ({formatCurrency(waste.totalPotentialMonthlySavings)}/mo Recoverable)
               </h3>
             </div>
 
@@ -460,13 +526,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
           <div className="space-y-1 max-w-lg">
             <div className="flex items-center space-x-2">
               <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="font-bold text-slate-900 dark:text-white">Audit Safety Guarantee & SOX/ISO27001 Compliance:</span>
+              <span className="font-bold text-slate-900 dark:text-white">Read-Only Safety & Data Source:</span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-              Generated locally via the AWS CostLens Read-Only Safety Layer. AST Security Auditor certifies 0 AWS mutation commands. Mathematically reconciled against official AWS billing records with $0.00 unexplained variance.
+              Generated locally by AWS CostLens using read-only AWS API calls. Figures come from AWS Cost Explorer (USD) and may differ from your tax invoice. This is a management report, not an audited statement.
             </p>
             <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-              Status: CERTIFIED_READ_ONLY • App Version 3.0.0 • Checksum Verified
+              Mode: READ_ONLY • App Version {APP_VERSION}
             </div>
           </div>
 
@@ -488,7 +554,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
 
         {/* Print-Only Document Footer */}
         <div className="hidden print:flex items-center justify-between text-[10px] text-slate-500 border-t border-slate-200 dark:border-slate-700 pt-3">
-          <span>AWS CostLens FinOps Suite V3.0 • Confidential Financial Report</span>
+          <span>AWS CostLens v{APP_VERSION} • Confidential Financial Report</span>
           <span>Billing Period: {bifurcation.billingPeriod} • Prepared on {currentDateStr}</span>
         </div>
       </div>

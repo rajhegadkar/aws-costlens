@@ -8,8 +8,8 @@ import {
   DollarSign,
   Lightbulb,
   CheckCircle2,
-  ShieldCheck,
-  TrendingUp
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 import { fetchCategory } from '../api/client.js';
 import { CategoryBreakdown, DeepDiveCategory } from '../../shared/types.js';
@@ -31,6 +31,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
   const [selectedCat, setSelectedCat] = useState<DeepDiveCategory>(initialCategory);
   const [breakdown, setBreakdown] = useState<CategoryBreakdown | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   // Sync state if initialCategory changes via navigation
   useEffect(() => {
@@ -39,24 +40,23 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
     }
   }, [initialCategory]);
 
-  useEffect(() => {
-    let isMounted = true;
+  const loadData = () => {
     setLoading(true);
+    setError(null);
     fetchCategory(selectedCat, selectedMonth)
       .then((data) => {
-        if (isMounted) {
-          setBreakdown(data);
-          setLoading(false);
-        }
+        setBreakdown(data);
+        setLoading(false);
       })
       .catch((err) => {
-        console.error(err);
-        if (isMounted) setLoading(false);
+        console.error('Failed to load category:', err);
+        setError(err.message || `Failed to analyze ${selectedCat}`);
+        setLoading(false);
       });
+  };
 
-    return () => {
-      isMounted = false;
-    };
+  useEffect(() => {
+    loadData();
   }, [selectedCat, selectedMonth]);
 
   const CATEGORY_TABS: { id: DeepDiveCategory; label: string; icon: any }[] = [
@@ -79,7 +79,7 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
       </div>
 
       {/* Responsive Tabs */}
-      <div className="overflow-x-auto pb-1 max-w-full">
+      <div className="overflow-x-auto pb-1 max-w-full print:hidden">
         <div className="flex items-center space-x-2 p-1.5 bg-slate-100 dark:bg-slate-800 rounded-2xl w-max">
           {CATEGORY_TABS.map((tab) => (
             <button
@@ -100,11 +100,24 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
         </div>
       </div>
 
-      {loading || !breakdown ? (
-        <div className="p-12 text-center text-slate-400 animate-pulse">
-          Loading {selectedCat} analysis...
+      {loading ? (
+        <div className="p-16 text-center space-y-3">
+          <RefreshCw className="w-6 h-6 animate-spin text-brand-500 mx-auto" />
+          <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">Loading {selectedCat} analysis...</p>
         </div>
-      ) : (
+      ) : error && !breakdown ? (
+        <div className="p-8 text-center rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3 my-6">
+          <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+          <h3 className="font-bold text-base text-rose-900 dark:text-rose-200">Failed to Load {selectedCat} Analysis</h3>
+          <p className="text-xs text-rose-700 dark:text-rose-400 max-w-md mx-auto">{error}</p>
+          <button
+            onClick={loadData}
+            className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-all shadow-sm"
+          >
+            Retry Analysis
+          </button>
+        </div>
+      ) : !breakdown ? null : (
         <div className="space-y-6">
           {/* Header KPI Banner */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

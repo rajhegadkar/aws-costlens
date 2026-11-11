@@ -19,7 +19,7 @@ interface LoginPageProps {
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +121,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors"
                   tabIndex={-1}
                 >
@@ -145,16 +146,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             </button>
           </form>
 
-          {/* Default Credentials Callout */}
+          {/* Credentials hint (v3.1: no default password is shown) */}
           <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 space-y-1.5">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-amber-400">
               <KeyRound className="w-3.5 h-3.5" />
-              <span>Default Quick-Start Credentials</span>
+              <span>Where is my password?</span>
             </div>
             <div className="text-[11px] text-slate-400 leading-relaxed">
-              Username: <span className="font-mono text-slate-200 font-semibold bg-slate-800 px-1.5 py-0.5 rounded">admin</span>
-              {' '}| Password:{' '}
-              <span className="font-mono text-slate-200 font-semibold bg-slate-800 px-1.5 py-0.5 rounded">admin123</span>
+              The launcher printed it the first time it ran. It is also stored as <span className="font-mono">APP_ADMIN_PASSWORD</span> in the <span className="font-mono">.env</span> file next to the app.
             </div>
             <div className="text-[10px] text-slate-500">
               Configurable via <span className="font-mono">APP_ADMIN_USER</span> and <span className="font-mono">APP_ADMIN_PASSWORD</span> in your local <span className="font-mono">.env</span> file.

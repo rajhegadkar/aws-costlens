@@ -20,13 +20,8 @@ if %ERRORLEVEL% neq 0 goto :err_npm
 
 :: 3. Prepare .env configuration file if missing
 if not exist ".env" (
-    if exist ".env.example" (
-        echo [INFO] Creating .env from .env.example template...
-        copy /y ".env.example" ".env" >nul
-        echo [NOTICE] Default .env created. You can customize AWS settings in .env anytime.
-    ) else (
-        echo [WARNING] No .env found. Continuing with default port and credentials.
-    )
+    node scripts\init-env.cjs
+    if !ERRORLEVEL! neq 0 goto :err_install
 )
 
 :: 4. Install dependencies if node_modules is missing
@@ -39,7 +34,7 @@ if not exist "node_modules\" (
 
 :: 5. Build production bundle if dist is missing
 if not exist "dist\index.html" goto :do_build
-if not exist "dist\server\server\index.js" goto :do_build
+if not exist "dist-server\server\index.js" goto :do_build
 goto :ready_to_start
 
 :do_build
@@ -53,8 +48,8 @@ echo.
 echo =======================================================
 echo [SUCCESS] Starting AWS CostLens Server...
 echo   Local Access:   http://localhost:4000
-echo   LAN Access:     Available across your local Wi-Fi / LAN
-echo   Default Login:  admin / admin123
+echo   LAN Access:     Off by default (HOST=127.0.0.1). See README to enable safely.
+echo   Login:          APP_ADMIN_USER / APP_ADMIN_PASSWORD from your .env file
 echo =======================================================
 echo.
 echo Press Ctrl+C in this terminal window to stop the server anytime.

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 /**
  * CRITICAL SAFETY LAYER: AWS READ-ONLY SECURITY GUARD
  * 
@@ -38,6 +40,9 @@ export const APPROVED_READ_ONLY_OPERATIONS = new Set<string>([
 
   // AWS STS (Caller Identity / Account ID check)
   'GetCallerIdentity',
+  // v3.2.1: temporary credentials for a read-only role in another account (no resource is changed;
+  // calls made with those credentials still go through this guard)
+  'AssumeRole',
 
   // AWS EC2 (Strictly metadata read-only)
   'DescribeInstances',
@@ -54,7 +59,14 @@ export const APPROVED_READ_ONLY_OPERATIONS = new Set<string>([
   'GetBucketTagging',
 
   // AWS CloudTrail (Strictly read-only activity audit trail)
-  'LookupEvents'
+  'LookupEvents',
+
+  // AWS Invoicing (v3.2: read-only official invoice summaries for reconciliation)
+  'ListInvoiceSummaries',
+
+  // Amazon CloudWatch (v3.2.1: S3 bucket sizes - BucketSizeBytes - for per-bucket cost shares)
+  'ListMetrics',
+  'GetMetricData'
 ]);
 
 /**
@@ -87,6 +99,55 @@ export function isOperationApproved(operationName: string): boolean {
  * @param operationName The AWS SDK command or operation name (e.g. 'GetCostAndUsage')
  * @param executor A callback that performs the read-only SDK call
  */
+// v3.2.1: Cost Explorer API requests cost $0.01 each. Count them per month so the app's own cost
+// is visible (Settings / Safety & Permissions).
+const CE_BILLED = new Set(['GetCostAndUsage', 'GetCostForecast', 'GetDimensionValues', 'GetTags', 'GetReservationUtilization', 'GetReservationCoverage', 'GetSavingsPlansUtilization', 'GetSavingsPlansCoverage', 'GetCostCategories']);
+let usageCache: Record<string, number> | null = null;
+function usagePath(): string {
+  return path.resolve(process.cwd(), process.env.CE_USAGE_PATH || './data/ce-api-usage.json');
+}
+function loadUsage(): Record<string, number> {
+  if (usageCache) return usageCache;
+  try {
+    usageCache = fs.existsSync(usagePath()) ? JSON.parse(fs.readFileSync(usagePath(), 'utf-8')) : {};
+  } catch {
+    usageCache = {};
+  }
+  return usageCache!;
+}
+function countBilledCall(op: string) {
+  if (!CE_BILLED.has(op) || process.env.NODE_ENV === 'test') return;
+  const u = loadUsage();
+  const key = new Date().toISOString().slice(0, 7);
+  u[key] = (u[key] || 0) + 1;
+  try {
+    fs.mkdirSync(path.dirname(usagePath()), { recursive: true });
+    fs.writeFileSync(usagePath(), JSON.stringify(u, null, 2));
+  } catch {
+    // counting is best effort
+  }
+}
+/** Cost Explorer API requests made by CostLens, per month (YYYY-MM -> count). */
+export function getCostExplorerApiUsage(): { month: string; requests: number; estimatedCostUsd: number }[] {
+  return Object.entries(loadUsage())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([month, requests]) => ({ month, requests, estimatedCostUsd: Math.round(requests) / 100 }));
+}
+
+const REGIONAL_SCAN_OPS = new Set(['DescribeInstances', 'DescribeDBInstances', 'DescribeVolumes', 'ListMetrics', 'GetMetricData']);
+/** Errors that are normal answers, not problems (used to keep the terminal quiet). */
+export function isExpectedAwsError(operationName: string, err: any): boolean {
+  const name = String(err?.name || err?.Code || '');
+  const msg = String(err?.message || '');
+  if (operationName === 'GetBucketTagging' && /NoSuchTagSet|TagSet does not exist/i.test(name + ' ' + msg)) return true;
+  if (REGIONAL_SCAN_OPS.has(operationName)) {
+    // opt-in regions that are not enabled reject every key; unreachable regions time out
+    if (/UnrecognizedClientException|InvalidClientTokenId|AuthFailure|OptInRequired|security token included in the request is invalid/i.test(name + ' ' + msg)) return true;
+    if (/ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|TimeoutError|timeout/i.test(name + ' ' + msg)) return true;
+  }
+  return false;
+}
+
 export async function executeSafeReadOnlyOperation<T>(
   operationName: string,
   executor: () => Promise<T>
@@ -106,11 +167,16 @@ export async function executeSafeReadOnlyOperation<T>(
   }
 
   // 3. Operation is approved. Execute safe read call.
+  countBilledCall(operationName);
   try {
     return await executor();
   } catch (err: any) {
-    // Log friendly read-only error without leaking secrets
-    console.warn(`[AWS READ-ONLY OPERATION] '${operationName}' failed with: ${err.message || err.name || 'Unknown AWS error'}`);
+    // v3.2.3: answers that are part of normal operation are not printed (a bucket without tags, a
+    // region that is not enabled for the account, a region that does not answer during a scan)
+    if (!isExpectedAwsError(operationName, err)) {
+      // Log friendly read-only error without leaking secrets
+      console.warn(`[AWS READ-ONLY OPERATION] '${operationName}' failed with: ${err.message || err.name || 'Unknown AWS error'}`);
+    }
     throw err;
   }
 }

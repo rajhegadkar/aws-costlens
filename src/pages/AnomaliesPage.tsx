@@ -77,10 +77,10 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
         <button
           onClick={handleTestWebhook}
           disabled={testingWebhook}
-          className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-xs hover:bg-slate-800 transition-colors shadow-sm shrink-0"
+          className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-xs hover:bg-slate-800 dark:hover:bg-slate-100 transition-colors shadow-sm shrink-0"
         >
           <Bell className="w-3.5 h-3.5 text-amber-400" />
-          <span>{testingWebhook ? 'Dispatching...' : 'Simulate Slack / Teams Webhook'}</span>
+          <span>{testingWebhook ? 'Building preview...' : 'Preview Alert Payload'}</span>
         </button>
       </div>
 
@@ -88,7 +88,7 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
         <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5 animate-in fade-in">
           <div className="flex items-center space-x-2 font-bold">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Webhook Dispatched: {webhookResult.destination}</span>
+            <span>Alert payload preview (not sent): {webhookResult.note}</span>
           </div>
           <div className="font-mono text-[11px] bg-white/60 dark:bg-slate-900/60 p-2 rounded-xl text-slate-700 dark:text-slate-300">
             {JSON.stringify(webhookResult.payload, null, 2)}
@@ -114,7 +114,11 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
               <div>
                 <div className="flex items-center justify-between">
                   <span className="px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-                    {anom.deviationMultiplier}× Higher Than Avg
+                    {anom.expectedCost <= 0.005
+                      ? 'New this period'
+                      : anom.date && /^\d{4}-\d{2}-\d{2}$/.test(anom.date) && anom.id.includes('daily')
+                        ? `${anom.deviationMultiplier}× the daily average`
+                        : `${anom.deviationMultiplier}× last period`}
                   </span>
                   <span className="text-xs text-slate-400 font-mono">
                     {anom.date}
@@ -133,12 +137,15 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
                 </div>
               </div>
 
+              {anom.id !== 'anom-healthy' && (
               <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
                 <div>
-                  <div className="text-xs text-slate-400">Day's Spend:</div>
+                  <div className="text-xs text-slate-400">{anom.id.includes('daily') ? "Day's spend:" : 'This period:'}</div>
                   <div className="text-base font-black text-rose-600 dark:text-rose-400">
                     {formatCurrency(anom.currentCost)}{' '}
-                    <span className="text-xs font-normal text-slate-400">(avg: {formatCurrency(anom.expectedCost)})</span>
+                    <span className="text-xs font-normal text-slate-400">
+                      ({anom.id.includes('daily') ? 'average' : 'previous period'}: {formatCurrency(anom.expectedCost)})
+                    </span>
                   </div>
                 </div>
 
@@ -150,6 +157,7 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
+              )}
             </div>
           ))}
         </div>

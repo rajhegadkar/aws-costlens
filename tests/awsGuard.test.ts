@@ -59,9 +59,23 @@ describe('AWS Read-Only Security Guard', () => {
   });
 
   it('verifies that all items in APPROVED_READ_ONLY_OPERATIONS are read-only prefixes', () => {
+    // AssumeRole is the single, deliberate exception: it only returns temporary credentials for a
+    // read-only role in a linked account, and every call made with them goes through this guard too.
+    const EXCEPTIONS = new Set(['AssumeRole']);
     for (const op of APPROVED_READ_ONLY_OPERATIONS) {
       const isReadOnly = op.startsWith('Get') || op.startsWith('Describe') || op.startsWith('List') || op.startsWith('Lookup');
-      expect(isReadOnly).toBe(true);
+      expect(isReadOnly || EXCEPTIONS.has(op)).toBe(true);
     }
+    expect(Array.from(APPROVED_READ_ONLY_OPERATIONS).filter(op => !/^(Get|Describe|List|Lookup)/.test(op))).toEqual(['AssumeRole']);
+  });
+
+  it('does not print normal answers (bucket without tags, disabled region, unreachable region)', async () => {
+    const { isExpectedAwsError } = await import('../server/security/awsGuard.js');
+    expect(isExpectedAwsError('GetBucketTagging', { name: 'NoSuchTagSet', message: 'The TagSet does not exist' })).toBe(true);
+    expect(isExpectedAwsError('DescribeDBInstances', { name: 'InvalidClientTokenId', message: 'The security token included in the request is invalid.' })).toBe(true);
+    expect(isExpectedAwsError('DescribeInstances', { name: 'Error', message: 'connect ETIMEDOUT 99.82.136.87:443' })).toBe(true);
+    // the same errors on other calls are real problems and are still printed
+    expect(isExpectedAwsError('GetCostAndUsage', { name: 'InvalidClientTokenId', message: 'The security token included in the request is invalid.' })).toBe(false);
+    expect(isExpectedAwsError('GetBucketTagging', { name: 'AccessDenied', message: 'Access Denied' })).toBe(false);
   });
 });
