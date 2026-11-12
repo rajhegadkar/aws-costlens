@@ -7,7 +7,7 @@
 
 ## 3.2.3 — Checked on the live account
 
-- **Fixed:** instances sharing a tag value (for example `Project=nBIM` on two machines) were each weighted with the whole group's cost, so the group total was split 50/50. On the live account, the i4i converter showed $51.23 of instance hours against $35.25 on the bill. The split now follows each machine's own billed instance-type hours.
+- **Fixed:** instances sharing a tag value (for example `Project=WebApp` on two machines) were each weighted with the whole group's cost, so the group total was split 50/50. On the live account, the i4i converter showed $51.23 of instance hours against $35.25 on the bill. The split now follows each machine's own billed instance-type hours.
 - **Fixed:** page-wide horizontal scrolling on Cost Tags (long tag keys) and Department Bifurcation (filter bar) at medium window widths.
 - **Fixed:** results cached by an older version were kept for up to 7 days after an upgrade, so old rounding was still shown (for example, daily total $1,361.73). The cache now starts fresh when the app version changes. The first load after an upgrade makes the Cost Explorer requests again, about $0.40–$0.90.
 
@@ -53,8 +53,8 @@ Found by going through every page against the live AWS account and the October 2
 - **New: Linked AWS accounts** (Settings). Lists the resources of other accounts through a read-only IAM role (`sts:AssumeRole`), or through `CROSS_ACCOUNT_ROLE_ARNS`. Only the role ARN is stored.
 - **Fixed:** Linked Accounts page showed the same overall top three services for every account.
 - **Fixed (from the October 2026 export review):**
-  - Resources of the connected account were scaled to the whole service bill, so they absorbed other accounts' spend (for example nVibe's $12.24 of EBS) and that spend's tax landed on unrelated lines ($2.20 of tax on a $0.21 line). Each account's resources now stay within that account's Cost Explorer spend. Spend of accounts whose resources are not listed gets its own line on that account.
-  - EC2 usage with no listed instance is placed on the right account using Cost Explorer `LINKED_ACCOUNT × USAGE_TYPE`. The t4g.xlarge now carries nVibe's 18% tax, and the t3.xlarge carries none.
+  - Resources of the connected account were scaled to the whole service bill, so they absorbed other accounts' spend (for example a member account's $12.24 of EBS) and that spend's tax landed on unrelated lines ($2.20 of tax on a $0.21 line). Each account's resources now stay within that account's Cost Explorer spend. Spend of accounts whose resources are not listed gets its own line on that account.
+  - EC2 usage with no listed instance is placed on the right account using Cost Explorer `LINKED_ACCOUNT × USAGE_TYPE`. The t4g.xlarge now carries that member account's 18% tax, and the t3.xlarge carries none.
   - Unmatched tag totals (for example S3 `Owner=DU1`) are taken from the account whose resources use that tag.
   - S3 bucket list: a failed or slow `ListBuckets` was cached as "no buckets". It now has a 20 s timeout and one retry. On failure it keeps the last known list and shows the error on the page.
   - "Public IPv4 held by this instance" was shown on stopped instances. It is now shown only where an address was traced.
