@@ -5,7 +5,9 @@ import {
   CostExplorerService,
   setDemoMode,
   isDemoModeEnabled,
-  getAvailableMonths
+  getAvailableMonths,
+  monthCacheKey,
+  currentUtcMonthKey
 } from '../aws/costExplorerService.js';
 import { InventoryService, REGION_USAGE_PREFIX } from '../aws/inventoryService.js';
 import { DepartmentService } from '../aws/departmentService.js';
@@ -38,17 +40,39 @@ import {
 import { loginRateLimiter, refreshRateLimiter, credentialRateLimiter } from '../security/rateLimiter.js';
 import { setAppCredentials, clearAppCredentials, getCredentialSummary } from '../aws/credentialStore.js';
 import type { DeepDiveCategory } from '../../shared/types.js';
+import { escapeCsvCell } from '../../shared/csv.js';
 
 export const apiRouter = Router({ caseSensitive: true });
+
+/**
+ * v3.2.6: one check for the ?month= parameter on every route. Accepts 'current' or 'YYYY-MM' up to
+ * the current UTC month. Previously an invalid value silently fell back to the current month, a
+ * repeated parameter (?month=a&month=b) caused a 500, and a future month sent a doomed (paid)
+ * request to Cost Explorer.
+ */
+apiRouter.use((req: Request, res: Response, next) => {
+  const raw = req.query.month;
+  if (raw === undefined || raw === '') return next();
+  if (typeof raw !== 'string') {
+    return res.status(400).json({ error: 'month must be given once, as YYYY-MM or "current".' });
+  }
+  const m = raw.trim();
+  if (m === 'current') return next();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) {
+    return res.status(400).json({ error: 'month must be YYYY-MM (for example 2026-10) or "current".' });
+  }
+  if (m > currentUtcMonthKey()) {
+    return res.status(400).json({ error: 'That month has not started yet.' });
+  }
+  next();
+});
 
 /**
  * v3.2: the Overview shows the same month-end projection as the Forecast and Executive pages.
  * Historical months are final, so their "projection" is simply the month total.
  */
 async function withUnifiedProjection(overview: any, month?: string) {
-  const now = new Date();
-  const currentKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  const isCurrent = !month || month === 'current' || month === currentKey;
+  const isCurrent = monthCacheKey(month) === currentUtcMonthKey();
   if (!isCurrent) {
     return { ...overview, projectedMonthEnd: overview.currentMonthSpend, projectedRange: { min: overview.currentMonthSpend, max: overview.currentMonthSpend } };
   }
@@ -92,17 +116,6 @@ function normalizeCategoryParam(raw: string): DeepDiveCategory | null {
   return null;
 }
 
-function escapeCsvCell(value: string | number): string {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : '0';
-  }
-  let str = String(value ?? '');
-  // Prevent CSV spreadsheet formula injection
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
-}
 
 // ==========================================
 // 1. AUTHENTICATION & SESSIONS
@@ -195,7 +208,9 @@ apiRouter.post('/auth/profile', async (req: Request, res: Response) => {
  */
 function isPrivateChannel(req: Request): boolean {
   if (req.secure) return true;
-  const addr = req.socket?.remoteAddress || '';
+  // v3.2.6: req.ip, not the socket address. Behind a reverse proxy on the same computer
+  // (TRUST_PROXY set) the socket is always 127.0.0.1, which made every LAN client look local.
+  const addr = req.ip || req.socket?.remoteAddress || '';
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
@@ -477,21 +492,23 @@ apiRouter.get('/cost/departments/export', async (req: Request, res: Response) =>
       `attachment; filename="aws-costlens-department-costs-${report.billingPeriod.replace(/[^a-zA-Z0-9-]/g, '_')}.csv"`
     );
 
+    // v3.2.6: negative amounts read -$0.13, not $-0.13
+    const usd = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
     let csv = `AWS COSTLENS V${APP_VERSION} - DEPARTMENT BIFURCATION & TCO REPORT (SOURCE: AWS COST EXPLORER, USD)\n`;
     csv += `Billing Period,${escapeCsvCell(report.billingPeriod)}\n`;
-    csv += `Cost Explorer Net Total (credits and tax included),$${report.totalOfficialBill.toFixed(2)}\n`;
-    csv += `Departments + Unallocated (direct + shared network),$${report.totalDepartmentAllocated.toFixed(2)}\n`;
-    csv += `Shared Platform (tax / support / monitoring / governance),$${report.totalSharedPlatform.toFixed(2)}\n`;
-    csv += `Total Allocated,$${(report.totalFullyLoadedAllocated || (report.totalDepartmentAllocated + report.totalSharedPlatform)).toFixed(2)}\n`;
+    csv += `Cost Explorer Net Total (credits and tax included),${usd(report.totalOfficialBill)}\n`;
+    csv += `Departments + Unallocated (direct + shared network),${usd(report.totalDepartmentAllocated)}\n`;
+    csv += `Shared Platform (tax / support / monitoring / governance),${usd(report.totalSharedPlatform)}\n`;
+    csv += `Total Allocated,${usd((report.totalFullyLoadedAllocated || (report.totalDepartmentAllocated + report.totalSharedPlatform)))}\n`;
     csv += `Data Source,${report.isDemoMode ? 'DEMO / SAMPLE DATA - NOT YOUR ACCOUNT' : 'AWS Cost Explorer (UnblendedCost). Compare with the official invoice on the Bill & Reconciliation page.'}\n`;
     csv += `Allocation Method,${report.allocationMethod === 'tags' ? escapeCsvCell(`Exact, by cost allocation tag ${report.allocationTagKey}`) : report.allocationMethod === 'inventory-estimate' ? 'Per-resource estimates from inventory (no allocation tag active)' : 'Sample data'}\n`;
-    csv += `Tax (included above),$${(report.taxAmount ?? 0).toFixed(2)}\n`;
-    csv += `Credits / Refunds / Discounts (included above),$${(report.creditsAmount ?? 0).toFixed(2)}\n`;
+    csv += `Tax (included above),${usd((report.taxAmount ?? 0))}\n`;
+    csv += `Credits / Refunds / Discounts (included above),${usd((report.creditsAmount ?? 0))}\n`;
     csv += report.reconciliationVariance === 0
       ? `Difference to Cost Explorer total,$0.00\n\n`
       : report.isReconciled
-        ? `Rounding difference,$${report.reconciliationVariance.toFixed(2)} (cent rounding of service totals)\n\n`
-        : `Unexplained Difference,$${report.reconciliationVariance.toFixed(2)} (CHECK)\n\n`;
+        ? `Rounding difference,${usd(report.reconciliationVariance)} (cent rounding of service totals)\n\n`
+        : `Unexplained Difference,${usd(report.reconciliationVariance)} (CHECK)\n\n`;
 
     csv += `--- DEPARTMENT SUMMARY (STANDARD TCO & FULLY-LOADED TCO) ---\n`;
     csv += `Department,Direct Spend ($),Allocated Shared Network ($),Standard TCO ($),Allocated Shared Platform ($),Fully-Loaded TCO Total ($),Fully-Loaded % of Bill,Compute ($),Storage ($),Networking ($),Other ($),Resources Count,Budget Limit ($),Budget Status\n`;
@@ -576,7 +593,17 @@ apiRouter.get('/cost/departments/export', async (req: Request, res: Response) =>
   }
 });
 
+// v3.2.6: each PDF starts a headless Chrome (~150 MB). Cap parallel exports so repeated clicks or
+// scripted requests cannot exhaust the server's memory.
+const MAX_PARALLEL_PDF = 2;
+let pdfInFlight = 0;
+
 const handleExecutiveSummaryPdf = async (req: Request, res: Response) => {
+  if (pdfInFlight >= MAX_PARALLEL_PDF) {
+    res.setHeader('Retry-After', '15');
+    return res.status(429).json({ error: 'A PDF is already being generated. Please try again in a few seconds.' });
+  }
+  pdfInFlight++;
   try {
     const month = (req.query.month as string) || undefined;
     const pdfBuffer = await BoardroomPdfService.generateBoardroomPdf(month);
@@ -591,6 +618,8 @@ const handleExecutiveSummaryPdf = async (req: Request, res: Response) => {
     res.send(pdfBuffer);
   } catch (err: any) {
     fail(res, err, 'Failed to generate the Executive Summary PDF. See the server log for details.');
+  } finally {
+    pdfInFlight--;
   }
 };
 
@@ -819,7 +848,8 @@ apiRouter.post('/cost/refresh', refreshRateLimiter, async (req: Request, res: Re
     const month = (req.query.month as string) || undefined;
     const status = await CostExplorerService.getAuthStatus(true);
     if (status.isAuthenticated && !status.isDemoMode) {
-      const monthKey = month || 'current';
+      // v3.2.6: same key format as the services use ('YYYY-MM'), so Refresh clears what they cached
+      const monthKey = monthCacheKey(month);
       const prefixes = [
         `overview_${monthKey}`,
         `overview:${monthKey}`,

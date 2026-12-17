@@ -16,7 +16,8 @@ services:
       - APP_ADMIN_PASSWORD=${APP_ADMIN_PASSWORD:?Set APP_ADMIN_PASSWORD (10+ characters) in .env}
       - FX_RATES=${FX_RATES:-}
       - FX_RATES_AS_OF=${FX_RATES_AS_OF:-}
-      - CACHE_TTL_MS=${CACHE_TTL_MS:-3600000}
+      # empty = app default (6 h for the current month; each Cost Explorer request costs $0.01)
+      - CACHE_TTL_MS=${CACHE_TTL_MS:-}
     volumes:
       # Prefer AWS SSO / role profiles from ~/.aws over long-lived access keys
       - ~/.aws:/home/node/.aws:ro

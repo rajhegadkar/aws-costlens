@@ -17,7 +17,7 @@ echo ""
 # 1. Check for Node.js
 if ! command -v node >/dev/null 2>&1; then
     echo "[ERROR] Node.js is not installed or not in PATH!"
-    echo "Please install Node.js 18+ or 20+ from https://nodejs.org"
+    echo "Please install Node.js 22 LTS or newer from https://nodejs.org"
     exit 1
 fi
 
@@ -41,7 +41,8 @@ if [ ! -d "node_modules" ]; then
 fi
 
 # 5. Check for production build
-if [ ! -f "dist/index.html" ] || [ ! -f "dist-server/server/index.js" ]; then
+# v3.2.6: also rebuild when the source code is newer than the build (after an update)
+if ! node scripts/needs-build.cjs; then
     echo "[INFO] Building production client and server bundles..."
     npm run build
 fi

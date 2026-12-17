@@ -10,6 +10,7 @@ import {
 import { fetchDrillDown } from '../api/client.js';
 import { DrillDownNode } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface DrillDownPageProps {
   selectedMonth?: string;
@@ -23,10 +24,11 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set(['root-total', 'cat-compute']));
   const [selectedNode, setSelectedNode] = useState<DrillDownNode | null>(null);
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchDrillDown(selectedMonth)
+    latest(fetchDrillDown(selectedMonth))
       .then((data) => {
         setTree(data);
         setSelectedNode(data);

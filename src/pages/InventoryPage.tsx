@@ -15,6 +15,7 @@ import {
 import { fetchResourceInventory } from '../api/client.js';
 import { ResourceInventorySummary } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface InventoryPageProps {
   selectedMonth?: string;
@@ -32,11 +33,12 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
   const [ec2SortBy, setEc2SortBy] = useState<'cost-desc' | 'state' | 'name'>('cost-desc');
   const [s3SortBy, setS3SortBy] = useState<'cost-desc' | 'name' | 'size-desc'>('cost-desc');
 
+  const latest = useLatestRequest();
   const loadData = (force = false) => {
     if (force) setRefreshing(true);
     else setLoading(true);
 
-    fetchResourceInventory(force, selectedMonth)
+    latest(fetchResourceInventory(force, selectedMonth))
       .then((data) => {
         setInventory(data);
         setLoading(false);

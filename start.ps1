@@ -18,7 +18,7 @@ Write-Host ""
 # 1. Check for Node.js
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Host "[ERROR] Node.js is not installed or not available in PATH!" -ForegroundColor Red
-    Write-Host "Please download and install Node.js 18+ or 20+ from: https://nodejs.org" -ForegroundColor White
+    Write-Host "Please download and install Node.js 22 LTS or newer from: https://nodejs.org" -ForegroundColor White
     Write-Host ""
     Read-Host "Press Enter to exit"
     exit 1
@@ -55,10 +55,9 @@ if (-not (Test-Path "node_modules")) {
 }
 
 # 5. Check for production build
-$hasFrontend = Test-Path "dist/index.html"
-$hasServer = Test-Path "dist-server/server/index.js"
-
-if (-not $hasFrontend -or -not $hasServer) {
+# v3.2.6: also rebuild when the source code is newer than the build (after an update)
+node scripts/needs-build.cjs
+if ($LASTEXITCODE -ne 0) {
     Write-Host "[INFO] Building production bundle..." -ForegroundColor Cyan
     npm run build
     if ($LASTEXITCODE -ne 0) {

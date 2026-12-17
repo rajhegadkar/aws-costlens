@@ -84,6 +84,45 @@ export function roundToTotal(values: number[]): number[] {
 const historicalTtl = () => (new Date().getUTCDate() <= 5 ? 24 : 7 * 24) * 60 * 60 * 1000;
 const CURRENT_MONTH_TTL_MS = Number(process.env.CACHE_TTL_MS) || 6 * 60 * 60 * 1000; // current month: 6 hours
 
+const searchRegexCache = new Map<string, RegExp>();
+/** Whole-word matcher for search keywords; words of 3+ letters also match as a prefix ("tags", "instances"). */
+export function searchWordRegex(word: string): RegExp {
+  let re = searchRegexCache.get(word);
+  if (!re) {
+    const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(word.length >= 3 && word !== 'who' ? `\\b${esc}` : `\\b${esc}\\b`, 'i');
+    searchRegexCache.set(word, re);
+  }
+  return re;
+}
+
+/** Current billing month in UTC as 'YYYY-MM'. */
+export function currentUtcMonthKey(now = new Date()): string {
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * v3.2.6: cache keys use the real month ('YYYY-MM'), never the word 'current'.
+ * Before, '?month=2026-11' and '?month=current' (or no month) were cached separately, so the same
+ * data was fetched twice from the paid Cost Explorer API, Refresh only cleared one of the copies,
+ * and on the 1st of a month the 'current' entry still returned the previous month for hours.
+ */
+export function monthCacheKey(month?: string): string {
+  const valid = normalizeMonthParam(month);
+  return !valid || valid === 'current' ? currentUtcMonthKey() : valid;
+}
+
+/**
+ * v3.2.6: cache lifetime for a billing period. A closed month only reuses entries written after the
+ * month ended, so month-to-date figures cached on the last day are not shown as the final total.
+ */
+export function periodTtl(month?: string): number {
+  const p = getDatePeriods(month);
+  if (p.isCurrentMonth) return CURRENT_MONTH_TTL_MS;
+  const closedForMs = Date.now() - Date.parse(`${p.currentEnd}T00:00:00Z`);
+  return Math.max(0, Math.min(historicalTtl(), closedForMs));
+}
+
 export function isDemoModeEnabled(): boolean {
   return demoModeOverride;
 }
@@ -377,8 +416,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth, billingPeriodName } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `overview_${validMonth || 'current'}_${auth.accountId}_${auth.region}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `overview_${monthCacheKey(validMonth)}_${auth.accountId}_${auth.region}`;
     const cached = globalCache.get<DashboardOverview>(cacheKey, ttl);
     if (cached) {
       return sanitizeOverviewNumbers(cached, auth);
@@ -526,8 +565,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `services_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `services_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<ServiceCostItem[]>(cacheKey, ttl);
     if (cached) {
       return enrichServiceItems(cached);
@@ -608,9 +647,9 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+    const ttl = periodTtl(validMonth);
     const safeKeyName = encodeURIComponent(serviceName);
-    const cacheKey = `service_detail_${safeKeyName}_${validMonth || 'current'}_${auth.accountId}`;
+    const cacheKey = `service_detail_${safeKeyName}_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<ServiceDetailBreakdown>(cacheKey, ttl);
     if (cached) return cached;
 
@@ -943,8 +982,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `regions_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `regions_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<RegionCostItem[]>(cacheKey, ttl);
     if (cached) return cached;
 
@@ -981,9 +1020,11 @@ export class CostExplorerService {
         const code = g.Keys?.[0] || 'Unknown';
         const svc = g.Keys?.[1] || 'Unknown';
         const cost = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+        // v3.2.6: every amount counts toward its region's total (sub-cent region x service lines were
+        // dropped, so regions summed to $0.01 less than the bill); only the service count skips them
+        total += cost;
+        currentRegionTotals.set(code, (currentRegionTotals.get(code) || 0) + cost);
         if (Math.abs(cost) >= 0.005) {
-          total += cost;
-          currentRegionTotals.set(code, (currentRegionTotals.get(code) || 0) + cost);
           if (!regionServiceCounts.has(code)) {
             regionServiceCounts.set(code, new Set());
           }
@@ -1014,7 +1055,10 @@ export class CostExplorerService {
           country: `${info.flag} ${info.country}`,
           activeServices
         };
-      }).sort((a, b) => b.cost - a.cost);
+      })
+        // regions whose spend rounds to $0.00 are not listed
+        .filter(r => r.cost !== 0)
+        .sort((a, b) => b.cost - a.cost);
 
       globalCache.set(cacheKey, items);
       return items;
@@ -1041,7 +1085,7 @@ export class CostExplorerService {
         }))
       );
     } else {
-      const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
+      const ttl = periodTtl(validMonth);
       try {
         ce = await fetchRecordTypeSummary(currentStart, currentEnd, String(auth.accountId), ttl);
       } catch {
@@ -1123,8 +1167,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `daily_summary_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `daily_summary_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<DailyCostSummary>(cacheKey, ttl);
     if (cached) return cached;
 
@@ -1175,8 +1219,10 @@ export class CostExplorerService {
           for (const g of item.Groups) {
             const sName = g.Keys?.[0] || 'Unknown';
             const amt = parseFloat(g.Metrics?.UnblendedCost?.Amount || '0');
+            // v3.2.6: fractions of a cent still count toward the day (dropping them lost $0.03 a month
+            // on the live account); only the per-service breakdown hides them
+            dayTotal += amt;
             if (Math.abs(amt) >= 0.005) {
-              dayTotal += amt;
               sMap[sName] = Number(amt.toFixed(2));
             }
           }
@@ -1208,8 +1254,18 @@ export class CostExplorerService {
       }
 
       // v3.2.1: daily figures add up to the period total to the cent
-      const roundedDays = roundToTotal(rawDayTotals);
-      dailyPoints.forEach((p, i) => (p.amount = roundedDays[i] ?? p.amount));
+      // v3.2.6: rounded per calendar month, so the days of each month (the 30-day window spans two)
+      // add up to that month's total, not only the window as a whole
+      const byMonth = new Map<string, number[]>();
+      dailyPoints.forEach((p, i) => {
+        const k = p.date.slice(0, 7);
+        if (!byMonth.has(k)) byMonth.set(k, []);
+        byMonth.get(k)!.push(i);
+      });
+      for (const idxs of byMonth.values()) {
+        const rounded = roundToTotal(idxs.map(i => rawDayTotals[i]));
+        idxs.forEach((i, j) => (dailyPoints[i].amount = rounded[j]));
+      }
 
       if (lowestDay.amount === Number.MAX_VALUE) {
         lowestDay = { date: dailyPoints[0]?.date || 'N/A', amount: 0 };
@@ -1375,8 +1431,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, prevStart, prevEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `accounts_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `accounts_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<AccountSpendingItem[]>(cacheKey, ttl);
     if (cached) return cached;
 
@@ -1442,7 +1498,9 @@ export class CostExplorerService {
         return own.length ? own.slice(0, 3).map(r => ({ name: r.service, cost: Number(r.amount.toFixed(2)) })) : topServices;
       };
 
-      const items = rawList.map(a => {
+      // v3.2.6: account figures add up to the bill to the cent (they were rounded one by one)
+      const roundedAccounts = roundToTotal(rawList.map(a => a.current));
+      const items = rawList.map((a, aidx) => {
         const changeAmount = a.current - a.prev;
         const changePercent = pctChange(a.current, a.prev);
         const percentOfTotal = total > 0 ? Number(((a.current / total) * 100).toFixed(1)) : 100;
@@ -1451,7 +1509,7 @@ export class CostExplorerService {
         return {
           accountId: a.id,
           accountName: isCurrentAuth ? `Primary Account (${a.id})` : `Linked Account (${a.id})`,
-          cost: Number(a.current.toFixed(2)),
+          cost: roundedAccounts[aidx],
           previousCost: Number(a.prev.toFixed(2)),
           percentOfTotal,
           changePercent,
@@ -1495,8 +1553,8 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) return [];
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `acctsvc_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `acctsvc_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ accountId: string; service: string; amount: number }[]>(cacheKey, ttl);
     if (cached) return cached;
     const groups = await fetchAllCostGroups({
@@ -1531,8 +1589,8 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) return [];
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `acctcredit_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `acctcredit_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ accountId: string; service: string; amount: number }[]>(cacheKey, ttl);
     if (cached) return cached;
     const groups = await fetchAllCostGroups({
@@ -1573,8 +1631,8 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) return [];
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `svcusage_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `svcusage_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ service: string; usageType: string; amount: number; quantity: number }[]>(cacheKey, ttl);
     if (cached) return cached;
     const groups = await fetchAllCostGroups({
@@ -1631,8 +1689,8 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) return [];
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `acctusage_${encodeURIComponent(service)}_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `acctusage_${encodeURIComponent(service)}_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ accountId: string; usageType: string; amount: number }[]>(cacheKey, ttl);
     if (cached) return cached;
     const groups = await fetchAllCostGroups({
@@ -1682,8 +1740,8 @@ export class CostExplorerService {
     const auth = await this.getAuthStatus();
     if (auth.isDemoMode) return [];
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const keysKey = `tagkeys_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const keysKey = `tagkeys_${monthCacheKey(validMonth)}_${auth.accountId}`;
     let available = globalCache.get<string[]>(keysKey, ttl);
     if (!available) {
       const ceClient = getCostExplorerClient();
@@ -1704,8 +1762,8 @@ export class CostExplorerService {
     const validMonth = normalizeMonthParam(month);
     const auth = await this.getAuthStatus();
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `tagmatrix_${tagKey}_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `tagmatrix_${tagKey}_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ tagKey: string; rows: { tagValue: string; service: string; amount: number }[] }>(cacheKey, ttl);
     if (cached) return cached;
     const groups = await fetchAllCostGroups({
@@ -1737,8 +1795,8 @@ export class CostExplorerService {
     }
 
     const { currentStart, currentEnd, isCurrentMonth } = getDatePeriods(validMonth);
-    const ttl = isCurrentMonth ? CURRENT_MONTH_TTL_MS : historicalTtl();
-    const cacheKey = `tags_${validMonth || 'current'}_${auth.accountId}`;
+    const ttl = periodTtl(validMonth);
+    const cacheKey = `tags_${monthCacheKey(validMonth)}_${auth.accountId}`;
     const cached = globalCache.get<{ tags: TagSpendingItem[]; tagsAvailable: boolean; explanation: string }>(cacheKey, ttl);
     if (cached) return cached;
 
@@ -2016,8 +2074,11 @@ export class CostExplorerService {
       this.getServices(validMonth)
     ]);
     const { billingPeriodName } = getDatePeriods(validMonth);
+    // v3.2.6: match whole words, so "maintenance" or "detail" no longer counts as "ai",
+    // "ship" as "ip" (words of 3+ letters also match as a prefix: "tags", "bills", "instances")
+    const has = (...words: string[]) => words.some(w => searchWordRegex(w).test(q));
 
-    if (q.includes('increase') || q.includes('change') || q.includes('why') || q.includes('spike') || q.includes('higher')) {
+    if (has('increase') || has('change') || has('why') || has('spike') || has('higher')) {
       const diff = Number((overview.currentMonthSpend - overview.previousMonthSpend).toFixed(2));
       const sign = diff >= 0 ? '+' : '-';
       return {
@@ -2038,7 +2099,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('bedrock') || q.includes('claude') || q.includes('ai') || q.includes('llm') || q.includes('sonnet') || q.includes('haiku')) {
+    if (has('bedrock') || has('claude') || has('ai') || has('llm') || has('sonnet') || has('haiku')) {
       const aiServices = services.filter(s => s.category === 'AI & ML');
       const aiTotal = aiServices.reduce((acc, s) => acc + s.currentMonth, 0);
       const breakdownStr = aiServices.length > 0
@@ -2058,7 +2119,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('ec2') || q.includes('server') || q.includes('compute') || q.includes('instance')) {
+    if (has('ec2') || has('server') || has('compute') || has('instance')) {
       const ec2Compute = services.find(s => s.serviceName.includes('Elastic Compute Cloud'))?.currentMonth || 0;
       const ec2Other = services.find(s => s.serviceName === 'EC2 - Other')?.currentMonth || 0;
       const lightsail = services.find(s => s.serviceName.includes('Lightsail'))?.currentMonth || 0;
@@ -2078,7 +2139,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('storage') || q.includes('s3') || q.includes('bucket') || q.includes('ebs') || q.includes('disk')) {
+    if (has('storage') || has('s3') || has('bucket') || has('ebs') || has('disk')) {
       const s3Cost = services.find(s => s.serviceName.includes('Simple Storage Service'))?.currentMonth || 0;
       const ebsCost = services.find(s => s.serviceName === 'EC2 - Other')?.currentMonth || 0;
       const totalStorage = Number((s3Cost + ebsCost).toFixed(2));
@@ -2096,7 +2157,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('database') || q.includes('rds') || q.includes('postgres') || q.includes('mysql') || q.includes('dynamo')) {
+    if (has('database') || has('rds') || has('postgres') || has('mysql') || has('dynamo')) {
       const dbServices = services.filter(s => s.category === 'Database');
       const dbTotal = dbServices.reduce((acc, s) => acc + s.currentMonth, 0);
       return {
@@ -2113,7 +2174,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('region') || q.includes('mumbai') || q.includes('oregon') || q.includes('location') || q.includes('where')) {
+    if (has('region') || has('mumbai') || has('oregon') || has('location') || has('where')) {
       return {
         query,
         intent: 'region_lookup',
@@ -2128,7 +2189,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('inventory') || q.includes('machine') || q.includes('name') || q.includes('ip') || q.includes('tag') || q.includes('running') || q.includes('stopped')) {
+    if (has('inventory') || has('machine') || has('name') || has('ip') || has('tag') || has('running') || has('stopped')) {
       return {
         query,
         intent: 'general',
@@ -2143,7 +2204,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('activity') || q.includes('user') || q.includes('iam') || q.includes('who') || q.includes('audit')) {
+    if (has('activity') || has('user') || has('iam') || has('who') || has('audit')) {
       return {
         query,
         intent: 'general',
@@ -2158,7 +2219,7 @@ export class CostExplorerService {
       };
     }
 
-    if (q.includes('invoice') || q.includes('bill') || q.includes('tax') || q.includes('reconcil')) {
+    if (has('invoice') || has('bill') || has('tax') || has('reconcil')) {
       return {
         query,
         intent: 'general',

@@ -30,6 +30,7 @@ import {
   MonthOption,
   DeepDiveCategory
 } from '../shared/types.js';
+import { useLatestRequest } from './utils/useLatestRequest.js';
 
 // v3.1: pages are code-split so the first load only ships the overview and shell.
 const ServicesPage = lazy(() => import('./pages/ServicesPage.js').then(m => ({ default: m.ServicesPage })));
@@ -164,6 +165,8 @@ export function App() {
   }, [isAuthenticated]);
 
   // 4. Load billing data based on selected month
+  const latestData = useLatestRequest();
+  const latestTimeline = useLatestRequest();
   const loadData = async (monthToLoad?: string) => {
     if (!isAuthenticated) return;
 
@@ -171,14 +174,15 @@ export function App() {
     setError(null);
     const month = monthToLoad || selectedMonth;
     try {
-      const [ov, tl, sv, rg, dl, auth] = await Promise.all([
+      // v3.2.6: only the newest month's answer is shown (a slow earlier request can no longer win)
+      const [ov, tl, sv, rg, dl, auth] = await latestData(Promise.all([
         fetchDashboardOverview(month),
         fetchCostTimeline(timelinePeriod),
         fetchServices(month),
         fetchRegions(month),
         fetchDailySummary(month),
         fetchAuthStatus()
-      ]);
+      ]));
 
       setOverview(ov);
       setTimeline(tl);
@@ -203,21 +207,25 @@ export function App() {
   // Reload timeline when period changes
   useEffect(() => {
     if (!isAuthenticated) return;
-    fetchCostTimeline(timelinePeriod)
+    latestTimeline(fetchCostTimeline(timelinePeriod))
       .then(setTimeline)
       .catch(console.error);
   }, [timelinePeriod, isAuthenticated]);
 
   const handleRefresh = async () => {
     try {
-      const updatedOverview = await refreshBillingData(selectedMonth);
+      const [updatedOverview, tl, sv, rg, dl] = await latestData(
+        refreshBillingData(selectedMonth).then(ov =>
+          Promise.all([
+            ov,
+            fetchCostTimeline(timelinePeriod),
+            fetchServices(selectedMonth),
+            fetchRegions(selectedMonth),
+            fetchDailySummary(selectedMonth)
+          ])
+        )
+      );
       setOverview(updatedOverview);
-      const [tl, sv, rg, dl] = await Promise.all([
-        fetchCostTimeline(timelinePeriod),
-        fetchServices(selectedMonth),
-        fetchRegions(selectedMonth),
-        fetchDailySummary(selectedMonth)
-      ]);
       setTimeline(tl);
       setServices(sv);
       setRegions(rg);

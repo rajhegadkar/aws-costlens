@@ -24,17 +24,20 @@ export class WasteHunterService {
    */
   public static async scanWaste(forceRefresh = false): Promise<WasteHunterReport> {
     const region = getCurrentRegion();
-    const cacheKey = `waste_hunter_report_${region}`;
-    if (!forceRefresh) {
-      const cached = globalCache.get<WasteHunterReport>(cacheKey, CACHE_TTL_MS);
-      if (cached) return cached;
-    }
 
     // v3.1: use the effective demo state (manual switch OR failed credentials), and never cache
     // sample data under the live cache key.
+    // v3.2.6: checked before the cache, and the key includes the account, so switching to demo mode
+    // or to another account never shows the previous account's cached findings.
     const auth = await CostExplorerService.getAuthStatus();
     if (auth.isDemoMode) {
       return { ...this.getMockWasteReport(), isDemoMode: true };
+    }
+
+    const cacheKey = `waste_hunter_report_${auth.accountId || 'unknown'}_${region}`;
+    if (!forceRefresh) {
+      const cached = globalCache.get<WasteHunterReport>(cacheKey, CACHE_TTL_MS);
+      if (cached) return cached;
     }
 
     try {

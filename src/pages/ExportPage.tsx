@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Download, FileText, FileJson, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { DashboardOverview, ServiceCostItem } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { escapeCsvCell } from '../../shared/csv.js';
 
 interface ExportPageProps {
   overview: DashboardOverview;
@@ -9,16 +10,7 @@ interface ExportPageProps {
   selectedMonth?: string;
 }
 
-function escapeCsvField(val: string | number): string {
-  if (typeof val === 'number') {
-    return Number.isFinite(val) ? String(val) : '0';
-  }
-  let str = String(val ?? '');
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
-}
+const escapeCsvField = escapeCsvCell;
 
 export const ExportPage: React.FC<ExportPageProps> = ({
   overview,

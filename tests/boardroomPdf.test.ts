@@ -27,4 +27,20 @@ describe('Boardroom PDF Export Engine (Server-Side Chromium)', () => {
     console.log(`Generated PDF byte size: ${pdfBuffer.length}, Page count: ${pageCount}`);
     expect(pageCount).toBe(4);
   }, 30000);
+
+  it('shows unallocated spend as its own row (part of the bill until assigned)', async () => {
+    const { DepartmentService } = await import('../server/aws/departmentService.js');
+    const rep: any = await DepartmentService.getDepartmentBifurcationReport('2026-11');
+    rep.unallocatedResources = [{ totalCost: 100, computeCost: 100, storageCost: 0 }, { totalCost: 20.5, computeCost: 0, storageCost: 20.5 }];
+    rep.unallocatedSharedNetworkCost = 3;
+    rep.unallocatedSharedPlatformCost = 4;
+    rep.unallocatedFullyLoadedCost = 127.5;
+    const html: string = (BoardroomPdfService as any).buildHtmlDocument({
+      billingPeriod: 'November 2026', overview: { currentMonthSpend: rep.totalOfficialBill, previousMonthSpend: 0, spendChangePercent: 0, projectedMonthEnd: 0, topService: { name: 'x', amount: 0, percentage: 0 }, topRegion: { name: 'x', amount: 0, percentage: 0 } },
+      services: [], invoice: { totalInvoiceAmount: rep.totalOfficialBill, taxAmount: 0 }, bifurcation: rep, wasteReport: null
+    });
+    expect(html).toMatch(/Unallocated \/ Pending Review/);
+    expect(html).toMatch(/\$127\.50/);
+    expect(html).toMatch(/2 Unassigned/);
+  });
 });

@@ -3,6 +3,7 @@ import { Info, AlertTriangle, RefreshCw } from 'lucide-react';
 import { fetchTags } from '../api/client.js';
 import { TagSpendingItem } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface TagsPageProps {
   selectedMonth?: string;
@@ -20,10 +21,11 @@ export const TagsPage: React.FC<TagsPageProps> = ({ selectedMonth }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchTags(selectedMonth)
+    latest(fetchTags(selectedMonth))
       .then((data) => {
         setTagData(data);
         setLoading(false);

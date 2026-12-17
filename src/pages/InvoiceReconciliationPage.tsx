@@ -3,6 +3,8 @@ import { Download, Printer, AlertTriangle, RefreshCw, FileText, CheckCircle2, In
 import { fetchInvoiceReconciliation, downloadExecutiveSummaryPdfBlob } from '../api/client.js';
 import { InvoiceReconciliation, InvoiceMatchStatus } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
+import { escapeCsvCell } from '../../shared/csv.js';
 
 interface InvoiceReconciliationPageProps {
   selectedMonth?: string;
@@ -58,10 +60,11 @@ export const InvoiceReconciliationPage: React.FC<InvoiceReconciliationPageProps>
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const { formatCurrency, activeConfig, convertAmount } = useCurrency();
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchInvoiceReconciliation(selectedMonth)
+    latest(fetchInvoiceReconciliation(selectedMonth))
       .then(data => setInvoice(data))
       .catch(err => setError(err.message || 'Failed to load the bill breakdown'))
       .finally(() => setLoading(false));
@@ -71,11 +74,7 @@ export const InvoiceReconciliationPage: React.FC<InvoiceReconciliationPageProps>
     loadData();
   }, [selectedMonth]);
 
-  const csvCell = (v: string | number) => {
-    let s = String(v ?? '');
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return `"${s.replace(/"/g, '""')}"`;
-  };
+  const csvCell = escapeCsvCell;
 
   const handleDownloadCsv = () => {
     if (!invoice) return;

@@ -12,6 +12,7 @@ import { ServiceDetailBreakdown } from '../../shared/types.js';
 import { MetricCard } from '../components/common/MetricCard.js';
 import { ExplainModal } from '../components/common/ExplainModal.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface ServiceDetailPageProps {
   serviceName: string;
@@ -31,10 +32,11 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
   const [activeTab, setActiveTab] = useState<'subcategories' | 'usageTypes' | 'operations' | 'regions'>('subcategories');
   const [explainModalOpen, setExplainModalOpen] = useState(false);
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchServiceDetail(serviceName, selectedMonth)
+    latest(fetchServiceDetail(serviceName, selectedMonth))
       .then((data) => {
         setDetail(data);
         setLoading(false);

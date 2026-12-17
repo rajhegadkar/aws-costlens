@@ -28,13 +28,14 @@ if not exist ".env" (
 if not exist "node_modules\" (
     echo [INFO] Installing required dependencies. Please wait a moment...
     call npm install
-    if %ERRORLEVEL% neq 0 goto :err_install
+    rem v3.2.6: delayed expansion so the npm install result is actually checked
+    if !ERRORLEVEL! neq 0 goto :err_install
     echo [OK] Dependencies installed successfully.
 )
 
-:: 5. Build production bundle if dist is missing
-if not exist "dist\index.html" goto :do_build
-if not exist "dist-server\server\index.js" goto :do_build
+:: 5. Build production bundle if missing or older than the source code (v3.2.6)
+node scripts\needs-build.cjs
+if %ERRORLEVEL% neq 0 goto :do_build
 goto :ready_to_start
 
 :do_build
@@ -71,7 +72,7 @@ exit /b %ERRORLEVEL%
 :err_node
 echo.
 echo [ERROR] Node.js is not installed or not in your system PATH!
-echo Please download and install Node.js 18+ or 20+ from:
+echo Please download and install Node.js 22 LTS or newer from:
 echo   https://nodejs.org/
 echo After installing, restart this script or your terminal.
 echo.

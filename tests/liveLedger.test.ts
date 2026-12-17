@@ -59,8 +59,8 @@ describe('live mode: every screen adds up to the same Cost Explorer net total', 
     const tree = await CostExplorerService.getDrillDownTree();
     expect(ov.currentMonthSpend).toBeCloseTo(net, 2);
     expect(r2(svc.reduce((a, s) => a + s.currentMonth, 0))).toBeCloseTo(net, 1);
-    expect(r2(reg.reduce((a, s) => a + s.cost, 0))).toBeCloseTo(net, 1);
-    expect(r2(acc.reduce((a, s) => a + s.cost, 0))).toBeCloseTo(net, 1);
+    expect(r2(reg.reduce((a, s) => a + s.cost, 0))).toBeCloseTo(net, 2);
+    expect(r2(acc.reduce((a, s) => a + s.cost, 0))).toBeCloseTo(net, 2);
     expect(tree.cost).toBeCloseTo(net, 1);
     // the EC2 credit is reflected in the EC2 line
     const ec2 = svc.find(s => s.serviceName === 'Amazon Elastic Compute Cloud - Compute')!;
@@ -79,7 +79,7 @@ describe('live mode: every screen adds up to the same Cost Explorer net total', 
     expect(d.yesterdayCost).toBeCloseTo(y.amount, 2);
     expect(d.yesterdayCost).toBeCloseTo(sumWhere('2026-11-10', '2026-11-11'), 2);
     const mtd = d.dailyPoints.filter(p => p.date >= NOV[0] && p.date < NOV[1]).reduce((a, p) => a + p.amount, 0);
-    expect(r2(mtd)).toBeCloseTo(sumWhere(...NOV), 1);
+    expect(r2(mtd)).toBeCloseTo(r2(sumWhere(...NOV)), 2);
   });
 
   it('categories never double count: categories + other = drill-down total', async () => {

@@ -3,6 +3,7 @@ import { Building, AlertTriangle, RefreshCw, Info } from 'lucide-react';
 import { fetchAccounts } from '../api/client.js';
 import { AccountSpendingItem } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface AccountsPageProps {
   selectedMonth?: string;
@@ -14,10 +15,11 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({ selectedMonth }) => 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchAccounts(selectedMonth)
+    latest(fetchAccounts(selectedMonth))
       .then((data) => {
         setAccounts(data);
         setLoading(false);

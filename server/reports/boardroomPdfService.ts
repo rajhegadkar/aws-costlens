@@ -186,7 +186,14 @@ export class BoardroomPdfService {
       .slice(0, 5);
 
     const activeDepts = bifurcation.departments.filter((d: any) => d.departmentId !== 'unallocated');
-    const unallocatedDepts = bifurcation.departments.find((d: any) => d.departmentId === 'unallocated');
+    // v3.2.5: unallocated spend lives in unallocatedResources (not in departments); it is part of the bill
+    const unList: any[] = bifurcation.unallocatedResources || [];
+    const unDirect = unList.reduce((a: number, r: any) => a + (r.totalCost || 0), 0);
+    const unNet = bifurcation.unallocatedSharedNetworkCost || 0;
+    const unPlat = bifurcation.unallocatedSharedPlatformCost || 0;
+    const unallocatedDepts = unList.length
+      ? { resourceCount: unList.length, direct: unDirect, net: unNet, plat: unPlat, totalCost: bifurcation.unallocatedFullyLoadedCost ?? unDirect + unNet + unPlat }
+      : null;
     const totalPotentialSavings = wasteReport?.totalPotentialMonthlySavings || 0;
 
     return `<!DOCTYPE html>
@@ -639,11 +646,11 @@ export class BoardroomPdfService {
           ${unallocatedDepts && unallocatedDepts.resourceCount > 0 ? `
             <tr style="background: #fff1f2;">
               <td class="font-bold" style="color: #be123c;">⚠️ Unallocated / Pending Review</td>
-              <td class="text-right" style="color: #be123c;">${formatCurrency(unallocatedDepts.totalCost)}</td>
-              <td class="text-right" style="color: #be123c;">$0.00</td>
-              <td class="text-right" style="color: #be123c;">$0.00</td>
+              <td class="text-right" style="color: #be123c;">${formatCurrency(unallocatedDepts.direct)}</td>
+              <td class="text-right" style="color: #be123c;">${formatCurrency(unallocatedDepts.net)}</td>
+              <td class="text-right" style="color: #be123c;">${formatCurrency(unallocatedDepts.plat)}</td>
               <td class="text-right font-black" style="color: #be123c;">${formatCurrency(unallocatedDepts.totalCost)}</td>
-              <td class="text-right font-bold" style="color: #be123c;">${((unallocatedDepts.totalCost / totalBill) * 100).toFixed(1)}%</td>
+              <td class="text-right font-bold" style="color: #be123c;">${((unallocatedDepts.totalCost / (totalBill || 1)) * 100).toFixed(1)}%</td>
               <td class="text-center"><span class="badge badge-danger">${unallocatedDepts.resourceCount} Unassigned</span></td>
             </tr>
           ` : ''}

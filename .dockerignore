@@ -1,10 +1,13 @@
 node_modules
 dist
+dist-server
 .git
 .gitignore
 .env
+.env.local
 data
 scratch
+sweep
 *.log
 *.zip
 coverage

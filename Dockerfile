@@ -1,5 +1,6 @@
 # ---------- Build stage ----------
-FROM node:20-alpine AS builder
+# v3.2.6: Node 22 LTS (Node 20 reached end-of-life in April 2026)
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -10,7 +11,7 @@ COPY . .
 RUN npm run build
 
 # ---------- Production stage ----------
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 # Chromium for the server-side Executive PDF export
 RUN apk add --no-cache chromium nss freetype harfbuzz ttf-freefont

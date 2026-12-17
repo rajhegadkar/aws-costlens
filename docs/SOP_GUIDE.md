@@ -1,7 +1,7 @@
 # Standard Operating Procedure (SOP) — AWS CostLens
 
 > **Document ID:** SOP-OPS-001  
-> **Effective Date:** October 2026  
+> **Effective Date:** November 2026 (v3.2.6)  
 > **Review Cycle:** Quarterly  
 > **System:** AWS CostLens (Self-Hosted Cloud FinOps & Cost Observability Platform)
 
@@ -34,11 +34,11 @@ AWS CostLens operates on an air-gapped, zero-mutation security architecture:
 └───────────────────────────▲────────────────────────────┘
                             │
 ┌───────────────────────────┴────────────────────────────┐
-│             Local Server Runtime (:5000)               │
+│             Local Server Runtime (:4000)               │
 │  • Express API + Vite React Frontend                   │
-│  • Non-Destructive File Cache (data/cache.json)        │
+│  • Non-Destructive Cache (data/cost-explorer-cache.json)│
 │  • Sliding-Window Rate Limiter                         │
-│  • PBKDF2 Session Authentication                       │
+│  • Opaque Server-Side Session Authentication           │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -58,7 +58,7 @@ AWS CostLens operates on an air-gapped, zero-mutation security architecture:
 | **Memory (RAM)** | 1 GB | 2 GB+ |
 | **Disk Storage** | 500 MB free space | 2 GB+ SSD free space |
 | **Operating System** | Windows 10/11/Server, Ubuntu 20.04+, Debian 11+, RHEL/Rocky 8+, macOS 12+ |
-| **Node.js** | Node.js v20.x or v22.x LTS | Node.js v22 LTS |
+| **Node.js** | Node.js v22 LTS or newer | Node.js v22 LTS |
 | **Container Engine** | (Optional) Docker 24+ & Docker Compose v2+ | Docker Engine & Compose |
 
 ### 3.2 AWS IAM Read-Only Policy
@@ -76,18 +76,26 @@ Attach this policy to the IAM user or EC2 Instance Role running CostLens:
         "ce:GetCostForecast",
         "ce:GetDimensionValues",
         "ce:GetTags",
-        "ce:GetAnomalies",
         "ce:GetSavingsPlansUtilization",
+        "ce:GetSavingsPlansCoverage",
         "ce:GetReservationUtilization",
+        "ce:GetReservationCoverage",
+        "ce:GetCostCategories",
         "sts:GetCallerIdentity",
         "ec2:DescribeInstances",
         "ec2:DescribeRegions",
         "ec2:DescribeVolumes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeTags",
         "s3:ListAllMyBuckets",
         "s3:ListBucket",
         "s3:GetBucketLocation",
+        "s3:GetBucketTagging",
         "rds:DescribeDBInstances",
-        "cloudtrail:LookupEvents"
+        "cloudtrail:LookupEvents",
+        "invoicing:ListInvoiceSummaries",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*"
     }
@@ -111,7 +119,7 @@ Attach this policy to the IAM user or EC2 Instance Role running CostLens:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\start.ps1
    ```
-3. The launcher will automatically verify Node.js, install dependencies if missing, build the bundle, and launch the server at `http://localhost:5000`.
+3. The launcher will automatically verify Node.js, install dependencies if missing, build the bundle if needed, and launch the server at `http://localhost:4000`.
 
 #### Linux / macOS Environment
 1. Ensure the shell script has execution permissions:
@@ -146,13 +154,13 @@ All configurable settings are managed via `.env` in the root directory.
 ### 5.1 Standard `.env` Parameter Matrix
 | Parameter | Default Value | Purpose & Production Guidance |
 |---|---|---|
-| `PORT` | `5000` | Port on which the web application listens. |
-| `NODE_ENV` | `production` | Set to `production` for security headers and optimized assets. |
+| `PORT` | `4000` | Port on which the web application listens. |
+| `HOST` | `127.0.0.1` | Loopback only by default; set `0.0.0.0` only with a strong password. |
 | `APP_ADMIN_USER` | `admin` | Application administrator username for web access. |
-| `APP_ADMIN_PASSWORD` | *(set securely)* | Application administrator password (min 10 characters). |
-| `APP_SESSION_SECRET` | *(random 32+ hex)* | Used to sign session tokens. Must be changed in production. |
+| `APP_ADMIN_PASSWORD` | *(set securely)* | Application administrator password (min 10 characters for network access). |
+| `SESSION_HOURS` | `12` | Server-side opaque session lifetime in hours. |
 | `AWS_PROFILE` | `default` | Name of AWS CLI profile in `~/.aws/credentials` to load. |
-| `AWS_REGION` | `ap-south-1` | Primary region for Cost Explorer and inventory discovery. |
+| `AWS_REGION` | `us-east-1` | Default region for Cost Explorer, STS, and inventory discovery. |
 
 ---
 
@@ -176,11 +184,11 @@ npm run security:audit-mutations
 ```
 
 ### 6.2 Health & Session Verification
-1. Access `http://localhost:5000/api/auth/status` in your browser or via curl:
+1. Verify unauthenticated container health check at `http://localhost:4000/health`:
    ```bash
-   curl -s http://localhost:5000/api/auth/status
+   curl -s http://localhost:4000/health
    ```
-2. Confirm `readOnlyMode: true` and that `permissions` are marked `accessible`.
+2. Sign in on the dashboard or query `/api/auth/status` with a valid `Authorization: Bearer <token>` header and confirm `readOnlyMode: true` and that permissions are marked accessible.
 
 ---
 
@@ -210,9 +218,9 @@ By default, billing telemetry is cached for up to 6 hours and machine inventory 
 | Symptom | Root Cause | Remediation Procedure |
 |---|---|---|
 | **Login fails with 401 Unauthorized** | Incorrect credentials or default password changed. | Check `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD` in `.env`. Restart the server. |
-| **Login fails with 429 Too Many Requests** | Rate limiter triggered due to 5+ failed attempts in 15 mins. | Wait 15 minutes for the window to reset, or restart the application process. |
+| **Login fails with 429 Too Many Requests** | Rate limiter triggered due to 15+ login attempts in 15 mins. | Wait for the rate-limit window to reset, or restart the application process. |
 | **"Credentials not found" warning on dashboard** | AWS credentials missing or expired in `~/.aws/credentials`. | Run `aws configure` or refresh AWS SSO session via `aws sso login --profile <name>`. Alternatively, enable **Demo Mode** in the navbar. |
-| **Port 5000 already in use error** | Another service or previous instance is running on port 5000. | Change `PORT=5001` in `.env` and restart, or terminate the existing process (`netstat -ano \| findstr :5000` on Windows). |
+| **Port 4000 already in use error** | Another service or previous instance is running on port 4000. | Change `PORT=4001` in `.env` and restart, or terminate the existing process (`netstat -ano \| findstr :4000` on Windows). |
 | **Per-resource inventory shows 0 machines** | Selected AWS region has no EC2 instances or region lacks permissions. | Verify default region in `.env` or click profile settings to switch regions. |
 
 ---

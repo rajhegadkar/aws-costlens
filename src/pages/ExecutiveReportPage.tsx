@@ -30,6 +30,9 @@ import {
   DashboardOverview
 } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
+import { escapeCsvCell } from '../../shared/csv.js';
+import { downloadBlob, safeFileName } from '../utils/download.js';
 
 interface ExecutiveReportPageProps {
   selectedMonth?: string;
@@ -44,15 +47,16 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
   const [error, setError] = useState<string | null>(null);
   const { formatCurrency, activeConfig, convertAmount } = useCurrency();
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    Promise.all([
+    latest(Promise.all([
       fetchDepartmentBifurcation(selectedMonth),
       fetchCostForecast().catch(() => null),
       fetchWasteHunterReport().catch(() => null),
       fetchDashboardOverview(selectedMonth).catch(() => null)
-    ])
+    ]))
       .then(([bData, fData, wData, oData]) => {
         setBifurcation(bData);
         setForecast(fData);
@@ -75,6 +79,25 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
     window.print();
   };
 
+  // v3.2.5: spend not yet assigned to a department is part of the bill and must appear in the report
+  const unallocated = bifurcation
+    ? (() => {
+        const list = bifurcation.unallocatedResources || [];
+        const direct = list.reduce((a, r) => a + r.totalCost, 0);
+        const net = bifurcation.unallocatedSharedNetworkCost || 0;
+        const plat = bifurcation.unallocatedSharedPlatformCost || 0;
+        return {
+          count: list.length,
+          compute: list.reduce((a, r) => a + r.computeCost, 0),
+          storage: list.reduce((a, r) => a + r.storageCost, 0),
+          direct,
+          net,
+          plat,
+          full: bifurcation.unallocatedFullyLoadedCost ?? direct + net + plat
+        };
+      })()
+    : null;
+
   const handleExportSummaryCsv = () => {
     if (!bifurcation) return;
     let csv = `Department / Cost Center,Direct Compute (${activeConfig.symbol}),Direct Storage (${activeConfig.symbol}),Allocated Shared Network (${activeConfig.symbol}),Standard TCO (${activeConfig.symbol}),Allocated Shared Platform (${activeConfig.symbol}),Fully Loaded Cost (${activeConfig.symbol}),% of Bill,Budget Limit (${activeConfig.symbol}),Budget Used (%)\n`;
@@ -83,19 +106,15 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
       const fullyLoadedPct = bifurcation.totalOfficialBill > 0
         ? (((d.fullyLoadedWithPlatformCost || d.totalCost) / bifurcation.totalOfficialBill) * 100).toFixed(2)
         : d.percentageOfBill.toFixed(2);
-      csv += `"${d.departmentName}",${convertAmount(d.computeCost).toFixed(2)},${convertAmount(d.storageCost).toFixed(2)},${convertAmount(d.allocatedSharedNetworkCost || d.networkingCost).toFixed(2)},${convertAmount(d.totalCost).toFixed(2)},${convertAmount(d.allocatedSharedPlatformCost || 0).toFixed(2)},${fullyLoaded},${fullyLoadedPct}%,${d.budget ? convertAmount(d.budget).toFixed(2) : ''},${d.budgetUsedPercent || ''}%\n`;
+      csv += `${escapeCsvCell(d.departmentName)},${convertAmount(d.computeCost).toFixed(2)},${convertAmount(d.storageCost).toFixed(2)},${convertAmount(d.allocatedSharedNetworkCost || d.networkingCost).toFixed(2)},${convertAmount(d.totalCost).toFixed(2)},${convertAmount(d.allocatedSharedPlatformCost || 0).toFixed(2)},${fullyLoaded},${fullyLoadedPct}%,${d.budget ? convertAmount(d.budget).toFixed(2) : ''},${d.budgetUsedPercent !== undefined && d.budgetUsedPercent !== null ? `${d.budgetUsedPercent}%` : ''}\n`;
+    }
+    if (unallocated && unallocated.count > 0) {
+      csv += `"Unallocated / Needs Assignment (${unallocated.count} items)",${convertAmount(unallocated.compute).toFixed(2)},${convertAmount(unallocated.storage).toFixed(2)},${convertAmount(unallocated.net).toFixed(2)},${convertAmount(unallocated.direct + unallocated.net).toFixed(2)},${convertAmount(unallocated.plat).toFixed(2)},${convertAmount(unallocated.full).toFixed(2)},${((unallocated.full / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(2)}%,,\n`;
     }
     csv += `"Shared Platform Foundation (Included in Department Fully Loaded above)",0.00,0.00,0.00,${convertAmount(bifurcation.totalSharedPlatform).toFixed(2)},${convertAmount(bifurcation.totalSharedPlatform).toFixed(2)},[Allocated above],${((bifurcation.totalSharedPlatform / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(2)}%,,\n`;
     csv += `"TOTAL (AWS COST EXPLORER, USD)",,,,${convertAmount(bifurcation.totalOfficialBill).toFixed(2)},,${convertAmount(bifurcation.totalOfficialBill).toFixed(2)},100.00%,,\n`;
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `aws-executive-cost-report-${bifurcation.billingPeriod}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `aws-executive-cost-report-${safeFileName(bifurcation.billingPeriod)}.csv`);
   };
 
   const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -376,10 +395,30 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
                   );
                 })}
                 
+                {/* v3.2.5: Unallocated spend (part of the bill until assigned) */}
+                {unallocated && unallocated.count > 0 && (
+                  <tr className="bg-rose-50/70 dark:bg-rose-950/30">
+                    <td className="py-2.5 px-3 font-bold text-rose-700 dark:text-rose-300 print:whitespace-normal">
+                      Unallocated / Needs Assignment ({unallocated.count} items)
+                    </td>
+                    <td className="py-2.5 px-3 text-right text-rose-700 dark:text-rose-300 whitespace-nowrap">{formatCurrency(unallocated.compute)}</td>
+                    <td className="py-2.5 px-3 text-right text-rose-700 dark:text-rose-300 whitespace-nowrap">{formatCurrency(unallocated.storage)}</td>
+                    <td className="py-2.5 px-3 text-right text-rose-700 dark:text-rose-300 font-semibold whitespace-nowrap">+{formatCurrency(unallocated.net)}</td>
+                    <td className="py-2.5 px-3 text-right text-rose-700 dark:text-rose-300 font-semibold whitespace-nowrap">+{formatCurrency(unallocated.plat)}</td>
+                    <td className="py-2.5 px-3 text-right font-black text-rose-700 dark:text-rose-300 whitespace-nowrap">{formatCurrency(unallocated.full)}</td>
+                    <td className="py-2.5 px-3 text-right text-rose-700 dark:text-rose-300 font-semibold whitespace-nowrap">
+                      {((unallocated.full / (bifurcation.totalOfficialBill || 1)) * 100).toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200">Assign</span>
+                    </td>
+                  </tr>
+                )}
+
                 {/* Shared Platform Services row */}
                 <tr className="bg-slate-50/60 dark:bg-slate-800/30 font-semibold">
                   <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
-                    Shared platform (tax, support, monitoring, governance) — already split into the department totals above
+                    Shared platform (tax, support, monitoring, governance) — already split into the rows above
                   </td>
                   <td className="py-2.5 px-3 text-right text-slate-400">—</td>
                   <td className="py-2.5 px-3 text-right text-slate-400">—</td>

@@ -1,5 +1,44 @@
 # Changelog
 
+## 3.2.6 — Production-readiness audit (November 2026)
+
+**Correctness**
+- **Wrong month after a quick month switch:** a slow answer for the previously selected month could replace the figures of the month now selected (Overview and ten other pages). Only the newest request's answer is shown now.
+- **Duplicate paid Cost Explorer calls and stale data after Refresh:** the current month was cached twice (as `current` and as `YYYY-MM`). Forecast and the month-end projection used one copy, the pages the other, and Refresh cleared only one. On the 1st of a month the `current` copy still returned the previous month for up to 6 hours. Cache keys now always use the real month.
+- **Partial month shown as final:** figures cached on the last day of a month were reused as that closed month's final total for up to 24 hours. A closed month now only reuses data cached after the month ended.
+- **CSV exports dropped credits from spreadsheet totals:** negative amounts and percentages (credits, decreases) were written as text (`'-12.50`). Plain numbers stay numbers; formulas are still neutralised. One encoder is now shared by the server and browser exports.
+- Executive report CSV: department names with quotes or commas broke the columns, and a name starting with `=` was a formula. "Budget used" no longer prints a lone `%` when there is no budget.
+- Search: keywords match whole words ("maintenance" or "detail" no longer opened the AI answer, "ship" no longer matched "ip").
+- Waste Hunter: cached findings are per AWS account and never shown in demo mode.
+- A hand-edited department file with an incomplete rule no longer breaks the department report.
+
+**Security & robustness**
+- `?month=` is validated on every route: malformed or repeated values and future months return 400 instead of a 500 or a doomed paid request.
+- Access keys could be entered from the LAN over plain HTTP when a reverse proxy ran on the same computer (`TRUST_PROXY`); the check now uses the client address.
+- At most two Executive PDFs are generated at once (each starts a headless Chrome).
+- An expired session on Settings (`/auth/status`, credentials, linked accounts) now signs the user out instead of failing repeatedly; a server restart (5xx) no longer signs the user out; a non-JSON login error shows a clear message.
+- The Cost Explorer request counter writes asynchronously once per burst instead of a blocking file write per request.
+
+**Build & deploy**
+- Node.js 22 LTS (Docker image, CI, `engines`). Node 20 reached end-of-life in April 2026.
+- Launch scripts rebuild when the source is newer than the build (`scripts/needs-build.cjs`). Previously an updated copy kept running the old build.
+- `start.bat`: a failed `npm install` was not detected (`%ERRORLEVEL%` inside a block).
+- `docker-compose.yml` and `.env.example` no longer force a 1-hour cache, which made 6× more paid Cost Explorer requests than the 6-hour default.
+- CI also runs `npm audit`, lint, and builds the Docker image with a health check.
+**Checked on the live account (26 November 2026)**
+- Every API endpoint answered (current month and October 2026), all 25 pages and 109 buttons worked, and October matched the invoice total of $1,361.76 on every screen.
+- **Fixed:** sub-cent charges (for example S3 requests at $0.004 a day) were dropped from the day and region totals. October's days added up to $1,361.73 and regions to $1,361.75 instead of $1,361.76. Every amount now counts; only the breakdowns hide sub-cent lines.
+- **Fixed:** in the 30-day daily view, the days of each month now add up to that month's total (rounding was spread across the whole window).
+- **Fixed:** Linked Accounts added up to $0.01 more than the bill (each account was rounded separately).
+- Department CSV: negative amounts read `-$0.13` instead of `$-0.13`.
+- The test ledger now has a sub-cent daily charge, and day, region and account totals are checked to the cent.
+
+- Includes the 3.2.5 fix below. 8 new tests (113 in total).
+
+## 3.2.5 — Unallocated spend in the reports
+
+- **Fixed:** the Executive Board Report (page, CSV and the Executive Summary PDF) left out spend that is not yet assigned to a department. The PDF looked for an "unallocated" department that never exists; unallocated items are reported separately. All three now show an **Unallocated / Needs Assignment** row: direct cost, its share of shared network and platform costs, the fully-loaded total, % of the bill and the number of items. Departments plus Unallocated now add up to the bill.
+
 ## 3.2.4 — Quieter, faster resource scan
 
 - The resource scan only asks regions that are enabled for the account (EC2 `DescribeRegions`, cached for a day). Opt-in regions that are not enabled answered every request with "The security token included in the request is invalid", which filled the terminal and slowed the scan.

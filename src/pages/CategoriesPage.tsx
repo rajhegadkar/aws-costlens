@@ -15,6 +15,7 @@ import { fetchCategory } from '../api/client.js';
 import { CategoryBreakdown, DeepDiveCategory } from '../../shared/types.js';
 import { MetricCard } from '../components/common/MetricCard.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface CategoriesPageProps {
   initialCategory?: DeepDiveCategory;
@@ -40,10 +41,11 @@ export const CategoriesPage: React.FC<CategoriesPageProps> = ({
     }
   }, [initialCategory]);
 
+  const latest = useLatestRequest();
   const loadData = () => {
     setLoading(true);
     setError(null);
-    fetchCategory(selectedCat, selectedMonth)
+    latest(fetchCategory(selectedCat, selectedMonth))
       .then((data) => {
         setBreakdown(data);
         setLoading(false);

@@ -20,6 +20,8 @@ import {
 import { fetchWasteHunterReport } from '../api/client.js';
 import { WasteHunterReport, WasteResourceItem, WasteResourceType } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { escapeCsvCell } from '../../shared/csv.js';
+import { downloadBlob } from '../utils/download.js';
 
 export const WasteHunterPage: React.FC = () => {
   const [report, setReport] = useState<WasteHunterReport | null>(null);
@@ -63,7 +65,7 @@ export const WasteHunterPage: React.FC = () => {
     const sym = activeConfig.symbol;
     let csv = `Resource ID,Resource Name,Type,Region,Monthly Cost (${sym}),Potential Monthly Savings (${sym}),Severity,Recommended Remediation\n`;
     for (const item of report.items) {
-      const clean = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
+      const clean = (s: string) => escapeCsvCell(s || '');
       csv += [
         clean(item.resourceId),
         clean(item.name),
@@ -76,14 +78,7 @@ export const WasteHunterPage: React.FC = () => {
       ].join(',') + '\n';
     }
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `aws-finops-waste-report-${new Date().toISOString().split('T')[0]}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `aws-finops-waste-report-${new Date().toISOString().split('T')[0]}.csv`);
   };
 
   if (loading && !report) {

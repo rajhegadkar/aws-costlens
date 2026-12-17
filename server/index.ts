@@ -8,6 +8,7 @@ import { apiRouter } from './routes/api.js';
 import { authMiddleware, isUsingDefaultCredentials, isWeakPassword } from './security/auth.js';
 import { apiRateLimiter } from './security/rateLimiter.js';
 import { globalCache } from './cache/fileCache.js';
+import { flushCostExplorerUsageSync } from './security/awsGuard.js';
 import { APP_VERSION } from './version.js';
 import { HttpError } from './http.js';
 
@@ -185,6 +186,7 @@ if (process.env.NODE_ENV !== 'test') {
   const gracefulShutdown = (signal: string) => {
     console.log(`\n[${signal}] Flushing cache and shutting down gracefully...`);
     globalCache.flushSync();
+    flushCostExplorerUsageSync();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

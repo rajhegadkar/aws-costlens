@@ -41,6 +41,7 @@ import {
   DepartmentCostSummary
 } from '../../shared/types.js';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface DepartmentBifurcationPageProps {
   selectedMonth?: string;
@@ -81,12 +82,13 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
   const [rulePattern, setRulePattern] = useState('');
   const [ruleType, setRuleType] = useState<'name_prefix' | 'name_contains' | 'tag'>('name_contains');
 
+  const latest = useLatestRequest();
   const loadData = (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
-    fetchDepartmentBifurcation(selectedMonth)
+    latest(fetchDepartmentBifurcation(selectedMonth))
       .then((data) => {
         setReport(data);
         setDepartmentsList(data.availableDepartments || []);

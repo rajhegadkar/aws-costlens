@@ -109,22 +109,53 @@ function usagePath(): string {
 function loadUsage(): Record<string, number> {
   if (usageCache) return usageCache;
   try {
-    usageCache = fs.existsSync(usagePath()) ? JSON.parse(fs.readFileSync(usagePath(), 'utf-8')) : {};
+    const parsed = fs.existsSync(usagePath()) ? JSON.parse(fs.readFileSync(usagePath(), 'utf-8')) : {};
+    // v3.2.6: ignore a hand-edited or corrupted file instead of failing every Cost Explorer call
+    usageCache = {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (/^\d{4}-\d{2}$/.test(k) && Number.isFinite(v)) usageCache[k] = Number(v);
+      }
+    }
   } catch {
     usageCache = {};
   }
   return usageCache!;
+}
+// v3.2.6: one short, asynchronous write per burst of calls (a page load makes dozens), instead of a
+// blocking synchronous file write for every single request.
+let usageSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function saveUsageSoon() {
+  if (usageSaveTimer) return;
+  usageSaveTimer = setTimeout(() => {
+    usageSaveTimer = null;
+    const snapshot = JSON.stringify(loadUsage(), null, 2);
+    fs.promises
+      .mkdir(path.dirname(usagePath()), { recursive: true })
+      .then(() => fs.promises.writeFile(usagePath(), snapshot))
+      .catch(() => {
+        // counting is best effort
+      });
+  }, 1000);
+  if (typeof usageSaveTimer.unref === 'function') usageSaveTimer.unref();
 }
 function countBilledCall(op: string) {
   if (!CE_BILLED.has(op) || process.env.NODE_ENV === 'test') return;
   const u = loadUsage();
   const key = new Date().toISOString().slice(0, 7);
   u[key] = (u[key] || 0) + 1;
+  saveUsageSoon();
+}
+/** Writes pending usage counts synchronously (graceful shutdown). */
+export function flushCostExplorerUsageSync() {
+  if (!usageSaveTimer) return;
+  clearTimeout(usageSaveTimer);
+  usageSaveTimer = null;
   try {
     fs.mkdirSync(path.dirname(usagePath()), { recursive: true });
-    fs.writeFileSync(usagePath(), JSON.stringify(u, null, 2));
+    fs.writeFileSync(usagePath(), JSON.stringify(loadUsage(), null, 2));
   } catch {
-    // counting is best effort
+    // best effort
   }
 }
 /** Cost Explorer API requests made by CostLens, per month (YYYY-MM -> count). */

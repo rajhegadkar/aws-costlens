@@ -187,7 +187,12 @@ export class DepartmentService {
               .map((d: DepartmentDefinition) => ({
                 ...d,
                 name: typeof d.name === 'string' ? d.name : d.id,
-                allocationRules: Array.isArray(d.allocationRules) ? d.allocationRules : [],
+                // v3.2.6: drop malformed rules from a hand-edited file instead of failing the whole report
+                allocationRules: Array.isArray(d.allocationRules)
+                  ? d.allocationRules.filter(
+                      (r: any) => r && typeof r === 'object' && VALID_MATCH_TYPES.has(r.matchType) && typeof r.pattern === 'string' && r.pattern.trim() !== ''
+                    )
+                  : [],
                 budget: typeof d.budget === 'number' ? d.budget : (defaultMap.get(d.id) ?? 50.00)
               }));
             if (!loaded.some((d: any) => d.id === 'unallocated')) {

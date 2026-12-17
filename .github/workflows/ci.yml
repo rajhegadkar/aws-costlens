@@ -15,10 +15,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
@@ -26,6 +26,12 @@ jobs:
 
       - name: Run Read-Only AWS Mutation Security Audit
         run: npm run security:audit-mutations
+
+      - name: Dependency vulnerability audit
+        run: npm audit --audit-level=high
+
+      - name: Lint
+        run: npm run lint
 
       - name: Run TypeScript Typecheck
         run: npm run typecheck
@@ -35,3 +41,14 @@ jobs:
 
       - name: Build Production Bundle
         run: npm run build
+
+      - name: Docker image build and health check
+        run: |
+          docker build -t costlens-ci .
+          docker run -d --name costlens-ci -p 4000:4000 -e APP_ADMIN_PASSWORD=ci-only-long-password costlens-ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs costlens-ci
+          exit 1

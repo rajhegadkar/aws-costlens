@@ -46,7 +46,9 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
     headers.set('Authorization', `Bearer ${token}`);
   }
   const response = await fetch(url, { ...options, headers });
-  if (response.status === 401 && !url.includes('/auth/')) {
+  // v3.2.6: only the public auth endpoints are excluded. Protected ones under /auth/ (status,
+  // credentials, linked roles, profile) used to swallow an expired session and keep failing.
+  if (response.status === 401 && !/\/auth\/(login|verify|logout)\b/.test(url)) {
     setAuthToken(null);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('costlens:unauthorized'));
@@ -84,12 +86,21 @@ export async function loginUser(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password })
   });
-  const data = await res.json();
+  // v3.2.6: a proxy error page or an empty body is not JSON; show a clear message instead of crashing
+  let data: any = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
   if (res.ok && data.token) {
     setAuthToken(data.token);
     return data;
   }
-  return { success: false, error: data.error || 'Login failed' };
+  return {
+    success: false,
+    error: data.error || (res.status >= 500 ? 'The CostLens server is not responding. Is it running?' : 'Login failed')
+  };
 }
 
 export async function verifyUserSession(): Promise<{ valid: boolean; username?: string }> {
@@ -99,7 +110,9 @@ export async function verifyUserSession(): Promise<{ valid: boolean; username?: 
   try {
     const res = await apiFetch(`${API_BASE}/auth/verify`);
     if (!res.ok) {
-      setAuthToken(null);
+      // v3.2.6: only a rejected session signs the user out; a server restart or proxy error (5xx)
+      // keeps the token so the user is not logged out by a temporary outage
+      if (res.status === 401) setAuthToken(null);
       return { valid: false };
     }
     return await res.json();

@@ -46,6 +46,9 @@ function buildLedger(): Row[] {
       add(date, 'AWS Lambda', 'eu-west-1', '444455556666', 'Usage', 'ml', 'EU-Lambda-GB-Second', 0.1);
       // an untagged machine in the linked account with no listed instance (terminated / not linked)
       add(date, 'Amazon Elastic Compute Cloud - Compute', 'eu-north-1', '444455556666', 'Usage', '', 'EUN1-BoxUsage:t3.xlarge', 0.85);
+      // v3.2.6: a sub-cent daily charge (like S3 requests on the live account). Day and region totals
+      // must still add up to the bill to the cent.
+      add(date, 'Amazon Simple Queue Service', 'ap-south-1', ACCOUNT, 'Usage', '', 'APS3-Requests-Tier1', 0.004);
     }
     const first = `${y}-${String(m + 1).padStart(2, '0')}-01`;
     // promotional credit applied to EC2, a refund, an EDP discount and 18% GST on the net

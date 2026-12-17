@@ -12,6 +12,7 @@ import { fetchAnomalies, fetchSavings, sendTestWebhookAlert } from '../api/clien
 import { CostAnomaly, CostSavings } from '../../shared/types.js';
 import { Bell, CheckCircle2 } from 'lucide-react';
 import { useCurrency } from '../context/CurrencyContext.js';
+import { useLatestRequest } from '../utils/useLatestRequest.js';
 
 interface AnomaliesPageProps {
   onSelectService: (serviceName: string) => void;
@@ -26,9 +27,11 @@ export const AnomaliesPage: React.FC<AnomaliesPageProps> = ({ onSelectService, s
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookResult, setWebhookResult] = useState<any | null>(null);
 
+  const latest = useLatestRequest();
+
   useEffect(() => {
     setLoading(true);
-    Promise.all([fetchAnomalies(selectedMonth), fetchSavings(selectedMonth)])
+    latest(Promise.all([fetchAnomalies(selectedMonth), fetchSavings(selectedMonth)]))
       .then(([aData, sData]) => {
         setAnomalies(aData);
         setSavings(sData);
