@@ -43,8 +43,9 @@ if (-not (Test-Path ".env")) {
     }
 }
 
-# 4. Check for dependencies
-if (-not (Test-Path "node_modules")) {
+# 4. Install dependencies if missing or changed by an update (December 2026)
+node scripts/needs-install.cjs
+if ($LASTEXITCODE -ne 0) {
     Write-Host "[INFO] Installing npm dependencies..." -ForegroundColor Cyan
     npm install
     if ($LASTEXITCODE -ne 0) {

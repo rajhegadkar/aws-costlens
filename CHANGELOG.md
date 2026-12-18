@@ -1,5 +1,56 @@
 # Changelog
 
+## 3.2.7 — Accounts & roles, compression, full audit & mobile UI (December 2026)
+
+### Part 2: User accounts, server-enforced RBAC, compression & library upgrades
+
+**User accounts and server-enforced roles**
+- Each person can have their own sign-in: an administrator adds users in **Settings → Users & roles** with one of four roles (Administrator, Finance, DevOps, Executive Viewer). Passwords are stored as scrypt hashes in `data/users.json`. The `.env` administrator always exists.
+- Roles are now enforced by the server on every API call (`shared/roles.ts`, deny by default for anything not listed), not just hidden in the menu. Finance can change departments; DevOps sees Settings read-only; viewers are read-only.
+- A role change applies to open sessions at once; deleting a user or resetting a password signs them out everywhere. Users change their own password from the account menu (other devices are signed out).
+- Pages outside a role show a clear "not part of your role" message; department editing, AWS connection and key settings are hidden from roles that cannot change them. Administrators can still preview another role's menu ("View as").
+
+**Sessions survive a restart**
+- Sessions are saved in `data/sessions.json` as SHA-256 hashes of the tokens (the file cannot be used to sign in) and reloaded at startup. A logged-out token stays invalid after a restart.
+
+**Performance & libraries**
+- gzip compression for API responses and built files (department report 68 kB → 8 kB; charts bundle 477 kB → 136 kB). PDFs are left as they are.
+- Recharts 2 → 3.11 (charts checked on Overview, Daily Costs and Forecast; Forecast tooltips now name the series) and ESLint 9 → 10 with typescript-eslint 8.76 and eslint-plugin-react-hooks 7.
+- `tailwindcss-animate` installed, so the menu and dialog animations now run (and stop for people who prefer reduced motion).
+- Launch scripts reinstall dependencies when `package.json` / `package-lock.json` changed since the last install (`scripts/needs-install.cjs`); previously an updated copy started with old packages.
+
+**Department rules**
+- The department dialog lists each department's allocation rules, with Add rule and Remove. Editing a department scrolls its form into view.
+
+### Part 1: Full audit, responsive UI and mobile fixes
+
+**Bugs fixed**
+- **Activity page always failed on live accounts:** the page asks for 60 CloudTrail events, but AWS accepts at most 50 per request, so every live lookup was rejected. Lookups now page through results 50 at a time.
+- **Editing a department erased its allocation rules:** changing only the budget (pencil button) replaced the department's rules with none, moving its resources to Unallocated. Existing rules are now kept and a new rule is added to them.
+- **Sign-in failed on phones:** iPhone and Android keyboards capitalised the first letter ("Admin"), and the username check is case-sensitive. Auto-capitalisation and autocorrect are off on sign-in and key fields.
+- **Blank screen when browser storage is blocked** (Safari private mode, strict privacy settings): every storage access is now guarded; sign-in falls back to memory for the tab.
+- The error screen stayed on every page after one page failed; it now resets on navigation, and after an upgrade "Try again" reloads the new version.
+- The browser / phone Back button left the app; it now returns to the previous page.
+- Refresh failures (for example the refresh limit) and failed department saves were silent; they now show a message.
+- Logging out with the server stopped left the user signed in; a link to `#storage` highlighted Compute; an unknown link highlighted nothing; billing data loaded twice at sign-in; a department with a $0 budget showed a stray "0"; demo activity ignored `?limit=`.
+- A `%` in a service or category address returned HTTP 500 (route parameters were decoded twice); now 404 / 400.
+
+**Security & performance**
+- API responses (billing data, session tokens) are sent with `Cache-Control: no-store`.
+- Built files are cached for a year (content-hashed); `index.html` is revalidated so upgrades load immediately.
+- The `react-vendor` bundle was empty (React was bundled elsewhere); vendor code is now split correctly.
+- Tests no longer pick up the developer's own `.env` (a real admin password made three auth tests fail).
+
+**Responsive UI (phones, tablets, laptops, large screens)**
+- Side menu: a drawer below 1024 px (was 768 px, which left tablets with a squeezed page); on desktop it stays visible while scrolling. The drawer closes on Escape and locks the page behind it.
+- Header: no overlap on tablets, compact on phones; menus open full-width under the header on phones instead of off-screen.
+- No sideways scrolling on any page at 11 screen sizes (was 6 page/size combinations). Executive report tables no longer overlap numbers on phones and tablets. Metric cards wrap their badge instead of clipping it.
+- Cost Drill-Down: names are readable on phones (they were truncated to nothing); tapping a row scrolls to its details; keyboard support.
+- Touch targets enlarged (drill-down, Waste Hunter, Forecast, department editing, password reveal, filters); no text smaller than 10 px; iOS no longer zooms into form fields.
+- Dialogs fit small screens (bottom sheet on phones), close on Escape or tap outside, and stop the page scrolling behind them.
+- Dark mode no longer flashes white on load and follows the device setting on first visit. Notch / home-bar safe areas respected; the floating Ask button no longer covers the end of a page.
+- Accessibility: skip link, current page and open menus announced, every icon button labelled, login labels linked to fields, keyboard-sortable service table, visible keyboard focus, reduced-motion support.
+
 ## 3.2.6 — Production-readiness audit (November 2026)
 
 **Correctness**

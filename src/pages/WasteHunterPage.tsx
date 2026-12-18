@@ -148,7 +148,7 @@ export const WasteHunterPage: React.FC = () => {
       </div>
 
       {/* Hero Metric Scorecards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Total Recoverable Savings */}
         <div className="p-5 rounded-3xl bg-gradient-to-br from-rose-500 to-amber-600 text-white shadow-lg shadow-rose-500/20 space-y-2">
           <div className="flex items-center justify-between">
@@ -262,7 +262,7 @@ export const WasteHunterPage: React.FC = () => {
             >
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                 <div className="space-y-1">
-                  <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${getSeverityBadge(item.severity)}`}>
                       {item.severity} Priority
                     </span>
@@ -279,7 +279,7 @@ export const WasteHunterPage: React.FC = () => {
                     <button
                       onClick={() => handleCopy(item.resourceId)}
                       aria-label="Copy Resource ID"
-                      className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                      className="p-2 -m-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 dark:hover:text-slate-200 transition-colors shrink-0"
                       title="Copy Resource ID"
                     >
                       {copiedId === item.resourceId ? (
@@ -324,7 +324,7 @@ export const WasteHunterPage: React.FC = () => {
 
               {/* Tags preview if present */}
               {item.tags && Object.keys(item.tags).length > 0 && (
-                <div className="flex items-center space-x-1.5 flex-wrap gap-y-1 pt-1">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Tags:</span>
                   {Object.entries(item.tags).map(([k, v]) => (
                     <span

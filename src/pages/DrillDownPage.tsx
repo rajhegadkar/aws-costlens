@@ -61,6 +61,16 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
     });
   };
 
+  const detailRef = React.useRef<HTMLDivElement>(null);
+  const selectNode = (node: DrillDownNode) => {
+    setSelectedNode(node);
+    // On phones/tablets the detail card sits below the tree; bring it into view so the tap has a
+    // visible result.
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
+      window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+  };
+
   const renderNode = (node: DrillDownNode, depth: number = 0) => {
     const isExpanded = expandedKeys.has(node.key);
     const isSelected = selectedNode?.key === node.key;
@@ -68,40 +78,57 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
     return (
       <div key={node.key} className="space-y-1">
         <div
-          onClick={() => setSelectedNode(node)}
-          style={{ paddingLeft: `${Math.max(12, depth * 24)}px` }}
-          className={`flex items-center justify-between py-2.5 pr-4 rounded-xl cursor-pointer transition-all ${
+          role="button"
+          tabIndex={0}
+          aria-pressed={isSelected}
+          onClick={() => selectNode(node)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectNode(node);
+            } else if (node.hasChildren && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+              e.preventDefault();
+              if ((e.key === 'ArrowRight') !== isExpanded) toggleExpand(node.key, e as unknown as React.MouseEvent);
+            }
+          }}
+          style={{ paddingLeft: `${8 + depth * 14}px` }}
+          className={`flex items-center justify-between gap-2 py-2 pr-3 rounded-xl cursor-pointer transition-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 ${
             isSelected
-              ? 'bg-brand-500/10 border border-brand-500/30 text-brand-900 dark:text-brand-200 font-bold'
-              : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+              ? 'bg-brand-500/10 border-brand-500/30 text-brand-900 dark:text-brand-200 font-bold'
+              : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
           }`}
         >
-          <div className="flex items-center space-x-2 truncate">
+          {/* min-w-0 + wrapping name: on phones the name used to be truncated to nothing ("T...") */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {node.hasChildren ? (
               <button
                 onClick={(e) => toggleExpand(node.key, e)}
                 aria-label={isExpanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                aria-expanded={isExpanded}
+                tabIndex={-1}
+                className="shrink-0 w-8 h-8 -my-1 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 dark:hover:bg-slate-700 dark:hover:text-slate-200"
               >
                 {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
               </button>
             ) : (
-              <span className="w-6 text-center text-slate-400 text-xs">•</span>
+              <span className="shrink-0 w-8 text-center text-slate-400 text-xs" aria-hidden="true">•</span>
             )}
-            <span className="text-xs uppercase font-bold text-slate-400 mr-1">
-              [{node.levelName}]
-            </span>
-            <span className="text-sm truncate">
-              {node.name}
-            </span>
+            <div className="min-w-0">
+              <span className="block text-[10px] uppercase font-bold tracking-wider text-slate-400 leading-tight">
+                {node.levelName}
+              </span>
+              <span className="block text-sm leading-snug break-words">
+                {node.name}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center space-x-3 shrink-0 ml-2">
-            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+          <div className="flex flex-col sm:flex-row items-end sm:items-center sm:gap-3 shrink-0 text-right">
+            <span className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
               {formatCurrency(node.cost)}
             </span>
-            <span className="text-xs text-slate-400 font-medium">
-              ({node.percentOfParent}% of parent)
+            <span className="text-[11px] sm:text-xs text-slate-400 font-medium whitespace-nowrap">
+              {node.percentOfParent}%<span className="hidden sm:inline"> of parent</span>
             </span>
           </div>
         </div>
@@ -155,7 +182,7 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left: Tree Navigation */}
-        <div className="lg:col-span-2 p-5 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-3">
+        <div className="lg:col-span-2 p-3 sm:p-5 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700">
             <div className="flex items-center space-x-2">
               <GitFork className="w-5 h-5 text-brand-500" />
@@ -163,16 +190,16 @@ export const DrillDownPage: React.FC<DrillDownPageProps> = ({ selectedMonth }) =
                 Hierarchical Hierarchy
               </h2>
             </div>
-            <span className="text-xs text-slate-400">Click any level to inspect</span>
+            <span className="text-xs text-slate-400 text-right">Tap any level to inspect</span>
           </div>
 
-          <div className="space-y-1 overflow-x-auto py-2">
+          <div className="space-y-1 py-2">
             {renderNode(tree, 0)}
           </div>
         </div>
 
         {/* Right: Selected Node Detail Panel */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-5 h-fit sticky top-24">
+        <div ref={detailRef} className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm space-y-5 h-fit lg:sticky lg:top-24 scroll-mt-20">
           {selectedNode ? (
             <>
               <div>

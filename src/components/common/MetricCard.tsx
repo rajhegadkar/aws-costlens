@@ -51,38 +51,40 @@ export const MetricCard: React.FC<MetricCardProps> = ({
 
   return (
     <div className="relative overflow-hidden rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 p-5 shadow-sm hover:shadow-md transition-all duration-200 group">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center space-x-1.5 min-w-0">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 break-words">
             {title}
           </span>
           {tooltip && (
-            <div className="relative group/tip" title={tooltip}>
-              <HelpCircle className="w-3.5 h-3.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer" />
-            </div>
+            <span className="relative group/tip shrink-0" title={tooltip} aria-label={tooltip} role="img">
+              <HelpCircle className="w-3.5 h-3.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-help" />
+            </span>
           )}
         </div>
         {icon && (
-          <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 group-hover:scale-110 transition-transform">
+          <div className="shrink-0 p-2 rounded-xl bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 group-hover:scale-110 transition-transform">
             {icon}
           </div>
         )}
       </div>
 
-      <div className="mt-3 flex items-baseline justify-between gap-2">
-        <div className="text-2xl lg:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+      {/* flex-wrap: in narrow grid columns the change badge drops below the value instead of
+          being cut off by the card edge */}
+      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1.5">
+        <div className="text-2xl 2xl:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums break-all">
           {value}
         </div>
 
         {changePercent !== undefined && (
-          <div className={`flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-bold ${changeClass}`}>
+          <div className={`flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap ${changeClass}`}>
             <IconComponent className="w-3.5 h-3.5" />
             <span>{Math.abs(changePercent)}%</span>
           </div>
         )}
 
         {badgeText && (
-          <span className={`px-2 py-0.5 rounded-md text-xs font-medium border ${badgeColorMap[badgeColor]}`}>
+          <span className={`px-2 py-0.5 rounded-md text-xs font-medium border whitespace-nowrap ${badgeColorMap[badgeColor]}`}>
             {badgeText}
           </span>
         )}

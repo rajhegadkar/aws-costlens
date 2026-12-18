@@ -24,14 +24,14 @@ if not exist ".env" (
     if !ERRORLEVEL! neq 0 goto :err_install
 )
 
-:: 4. Install dependencies if node_modules is missing
-if not exist "node_modules\" (
-    echo [INFO] Installing required dependencies. Please wait a moment...
-    call npm install
-    rem v3.2.6: delayed expansion so the npm install result is actually checked
-    if !ERRORLEVEL! neq 0 goto :err_install
-    echo [OK] Dependencies installed successfully.
-)
+:: 4. Install dependencies if missing or changed by an update (December 2026)
+node scripts\needs-install.cjs
+if %ERRORLEVEL% equ 0 goto :deps_ok
+echo [INFO] Installing required dependencies. Please wait a moment...
+call npm install
+if %ERRORLEVEL% neq 0 goto :err_install
+echo [OK] Dependencies installed successfully.
+:deps_ok
 
 :: 5. Build production bundle if missing or older than the source code (v3.2.6)
 node scripts\needs-build.cjs

@@ -1,111 +1,61 @@
 import React, { createContext, useContext, useState } from 'react';
+import { readPref, writePref } from '../utils/storage.js';
 import { UserRole, RoleDefinition } from '../../shared/types.js';
+import { ROLE_DEFINITIONS, isPageAllowed, isUserRole } from '../../shared/roles.js';
 
-export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
-  admin: {
-    id: 'admin',
-    label: 'Administrator',
-    description: 'Full unconstrained access to all FinOps tools, technical inventory, and department rules.',
-    badgeColor: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
-    allowedNavItems: ['*'] // All tabs
-  },
-  finance: {
-    id: 'finance',
-    label: 'Finance & Accounting',
-    description: 'Financial accountability, department cost bifurcation, bill reconciliation, executive PDFs, and forecasts.',
-    badgeColor: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800',
-    allowedNavItems: [
-      'overview',
-      'executive',
-      'forecast',
-      'departments',
-      'invoice',
-      'services',
-      'drilldown',
-      'anomalies',
-      'tags',
-      'accounts',
-      'export',
-      'glossary',
-      'ask'
-    ]
-  },
-  devops: {
-    id: 'devops',
-    label: 'DevOps & Cloud Arch',
-    description: 'Technical infrastructure, per-resource TCO, idle resource Waste Hunter, and CloudTrail activity.',
-    badgeColor: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border-purple-200 dark:border-purple-800',
-    allowedNavItems: [
-      'overview',
-      'waste',
-      'inventory',
-      'activity',
-      'services',
-      'daily',
-      'regions',
-      'compute',
-      'storage',
-      'databases',
-      'datatransfer',
-      'ai',
-      'anomalies',
-      'settings',
-      'ask'
-    ]
-  },
-  viewer: {
-    id: 'viewer',
-    label: 'Executive Viewer',
-    description: 'High-level business overview and plain-English financial insights.',
-    badgeColor: 'bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700',
-    allowedNavItems: [
-      'overview',
-      'executive',
-      'departments',
-      'ask',
-      'glossary'
-    ]
-  }
-};
+export { ROLE_DEFINITIONS };
 
+/**
+ * December 2026: the role comes from the signed-in account and is enforced by the server.
+ * Administrators can additionally preview another role's menu ("View as"); that preview only
+ * changes what the menu shows, never what the server allows.
+ */
 interface RoleContextType {
+  /** The role of the signed-in account (what the server enforces). */
+  accountRole: UserRole;
+  /** The role whose menu is shown: the account role, or an administrator's preview. */
   role: UserRole;
+  /** Administrators only: preview another role's menu. */
   setRole: (r: UserRole) => void;
   activeRoleDef: RoleDefinition;
   availableRoles: RoleDefinition[];
   isNavAllowed: (navItemId: string) => boolean;
+  isAdmin: boolean;
+  /** May change department definitions and resource assignments (admin, finance). */
+  canEditDepartments: boolean;
 }
 
 const RoleContext = createContext<RoleContextType | null>(null);
 
-export const RoleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [role, setRoleState] = useState<UserRole>(() => {
-    const saved = localStorage.getItem('aws_costlens_user_role') as UserRole;
-    return saved && ROLE_DEFINITIONS[saved] ? saved : 'admin';
+export const RoleProvider: React.FC<{ accountRole?: UserRole; children: React.ReactNode }> = ({
+  accountRole = 'admin',
+  children
+}) => {
+  const [preview, setPreview] = useState<UserRole>(() => {
+    const saved = readPref('aws_costlens_user_role');
+    return isUserRole(saved) ? saved : 'admin';
   });
 
+  const isAdmin = accountRole === 'admin';
+  const role: UserRole = isAdmin ? preview : accountRole;
+
   const setRole = (r: UserRole) => {
-    if (ROLE_DEFINITIONS[r]) {
-      setRoleState(r);
-      localStorage.setItem('aws_costlens_user_role', r);
-    }
-  };
-
-  const activeRoleDef = ROLE_DEFINITIONS[role];
-
-  const isNavAllowed = (navItemId: string): boolean => {
-    if (activeRoleDef.allowedNavItems.includes('*')) return true;
-    return activeRoleDef.allowedNavItems.includes(navItemId);
+    if (!isAdmin || !isUserRole(r)) return;
+    setPreview(r);
+    writePref('aws_costlens_user_role', r);
   };
 
   return (
     <RoleContext.Provider
       value={{
+        accountRole,
         role,
         setRole,
-        activeRoleDef,
+        activeRoleDef: ROLE_DEFINITIONS[role],
         availableRoles: Object.values(ROLE_DEFINITIONS),
-        isNavAllowed
+        isNavAllowed: (navItemId: string) => isPageAllowed(role, navItemId),
+        isAdmin,
+        canEditDepartments: accountRole === 'admin' || accountRole === 'finance'
       }}
     >
       {children}
@@ -117,11 +67,14 @@ export function useRole(): RoleContextType {
   const ctx = useContext(RoleContext);
   if (!ctx) {
     return {
+      accountRole: 'admin',
       role: 'admin',
       setRole: () => {},
       activeRoleDef: ROLE_DEFINITIONS.admin,
       availableRoles: Object.values(ROLE_DEFINITIONS),
-      isNavAllowed: () => true
+      isNavAllowed: () => true,
+      isAdmin: true,
+      canEditDepartments: true
     };
   }
   return ctx;

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { readPref, writePref } from '../utils/storage.js';
 import { CurrencyCode, CurrencyConfig } from '../../shared/types.js';
 
 export const SUPPORTED_CURRENCIES: Record<CurrencyCode, CurrencyConfig> = {
@@ -54,24 +55,24 @@ const CurrencyContext = createContext<CurrencyContextType | null>(null);
 
 export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currency, setCurrencyState] = useState<CurrencyCode>(() => {
-    const saved = localStorage.getItem('aws_costlens_currency') as CurrencyCode;
+    const saved = readPref('aws_costlens_currency') as CurrencyCode;
     return saved && SUPPORTED_CURRENCIES[saved] ? saved : 'USD';
   });
 
   const [includeTax, setIncludeTax] = useState<boolean>(() => {
-    return localStorage.getItem('aws_costlens_currency_tax') === 'true';
+    return readPref('aws_costlens_currency_tax') === 'true';
   });
 
   const setCurrency = (code: CurrencyCode) => {
     if (SUPPORTED_CURRENCIES[code]) {
       setCurrencyState(code);
-      localStorage.setItem('aws_costlens_currency', code);
+      writePref('aws_costlens_currency', code);
     }
   };
 
   const handleSetIncludeTax = (val: boolean) => {
     setIncludeTax(val);
-    localStorage.setItem('aws_costlens_currency_tax', String(val));
+    writePref('aws_costlens_currency_tax', String(val));
   };
 
   // v3.1: rates come from the server (FX_RATES in .env) instead of being frozen in the bundle

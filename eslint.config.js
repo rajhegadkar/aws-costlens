@@ -4,7 +4,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'dist-server/**', 'node_modules/**', 'data/**', 'scripts/init-env.cjs', 'scripts/needs-build.cjs', 'scripts/qa/**', 'sweep/**'] },
+  { ignores: ['dist/**', 'dist-server/**', 'node_modules/**', 'data/**', 'scripts/init-env.cjs', 'scripts/needs-build.cjs', 'scripts/needs-install.cjs', 'scripts/qa/**', 'sweep/**'] },
   ...tseslint.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],

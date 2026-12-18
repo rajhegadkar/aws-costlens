@@ -5,6 +5,7 @@ import { LoginPage } from './pages/LoginPage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
 import { FloatingAskButton } from './components/common/FloatingAskButton.js';
 import { ErrorBoundary } from './components/common/ErrorBoundary.js';
+import { ChangePasswordDialog } from './components/common/ChangePasswordDialog.js';
 import { CurrencyProvider } from './context/CurrencyContext.js';
 import { RoleProvider } from './context/RoleContext.js';
 import {
@@ -18,7 +19,8 @@ import {
   refreshBillingData,
   switchProfile,
   verifyUserSession,
-  logoutUser
+  logoutUser,
+  fetchMe
 } from './api/client.js';
 import {
   DashboardOverview,
@@ -28,9 +30,12 @@ import {
   DailyCostSummary,
   AuthStatus,
   MonthOption,
-  DeepDiveCategory
+  DeepDiveCategory,
+  UserRole
 } from '../shared/types.js';
+import { isPageAllowed } from '../shared/roles.js';
 import { useLatestRequest } from './utils/useLatestRequest.js';
+import { readPref, writePref } from './utils/storage.js';
 
 // v3.1: pages are code-split so the first load only ships the overview and shell.
 const ServicesPage = lazy(() => import('./pages/ServicesPage.js').then(m => ({ default: m.ServicesPage })));
@@ -54,28 +59,65 @@ const ForecastPage = lazy(() => import('./pages/ForecastPage.js').then(m => ({ d
 const ExecutiveReportPage = lazy(() => import('./pages/ExecutiveReportPage.js').then(m => ({ default: m.ExecutiveReportPage })));
 const AskQuestionPage = lazy(() => import('./pages/AskQuestionPage.js').then(m => ({ default: m.AskQuestionPage })));
 
+const KNOWN_PAGES = new Set([
+  'overview', 'invoice', 'inventory', 'activity', 'services', 'serviceDetail', 'drilldown', 'regions',
+  'daily', 'ask', 'categories', 'compute', 'storage', 'databases', 'datatransfer', 'ai', 'departments',
+  'bifurcation', 'waste', 'forecast', 'executive', 'tags', 'accounts', 'anomalies', 'glossary', 'export',
+  'settings'
+]);
+
 function getInitialPageFromHash(): string {
   if (typeof window === 'undefined') return 'overview';
-  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
-  return rawHash || 'overview';
+  const rawHash = decodeURIComponent(window.location.hash.replace(/^#\/?/, '')).trim();
+  // An unknown or mistyped link (#Overview, #foo) used to show the overview with no menu item
+  // highlighted; treat it as the overview explicitly.
+  return KNOWN_PAGES.has(rawHash) ? rawHash : 'overview';
+}
+
+function categoryForPage(page: string): DeepDiveCategory | null {
+  switch (page) {
+    case 'compute':
+    case 'categories':
+      return 'Compute';
+    case 'storage':
+      return 'Storage';
+    case 'databases':
+      return 'Database';
+    case 'datatransfer':
+      return 'Networking';
+    case 'ai':
+      return 'AI & ML';
+    default:
+      return null;
+  }
 }
 
 export function App() {
   // Session & Authentication
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<string>('admin');
+  const [accountRole, setAccountRole] = useState<UserRole>('admin');
+  const [canChangePassword, setCanChangePassword] = useState<boolean>(false);
+  const [showPasswordDialog, setShowPasswordDialog] = useState<boolean>(false);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
 
   // Navigation & UI state
   const [currentPage, setCurrentPage] = useState<string>(getInitialPageFromHash);
   const [selectedService, setSelectedService] = useState<string>('Amazon Elastic Compute Cloud - Compute');
-  const [selectedCategory, setSelectedCategory] = useState<DeepDiveCategory>('Compute');
+  // A deep link such as #storage must highlight Storage, not Compute, on first load
+  const [selectedCategory, setSelectedCategory] = useState<DeepDiveCategory>(
+    () => categoryForPage(getInitialPageFromHash()) || 'Compute'
+  );
   const [timelinePeriod, setTimelinePeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
   // Month filtering
   const [availableMonths, setAvailableMonths] = useState<MonthOption[]>([]);
   const [selectedMonth, setSelectedMonth] = useState<string>('current');
+  // Billing data waits for the month list, so the first load is not done twice ('current', then
+  // the same month by its YYYY-MM name).
+  const [monthsReady, setMonthsReady] = useState<boolean>(false);
+  const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
 
   // Billing Data States
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
@@ -88,8 +130,11 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = readPref('costlens_dark_mode');
+    if (saved !== null) return saved === 'true';
+    // First visit: follow the device's light/dark setting
     try {
-      return localStorage.getItem('costlens_dark_mode') === 'true';
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
     } catch {
       return false;
     }
@@ -102,6 +147,7 @@ export function App() {
         if (res.valid && res.username) {
           setIsAuthenticated(true);
           setCurrentUser(res.username);
+          setAccountRole(res.role || 'admin');
         } else {
           setIsAuthenticated(false);
         }
@@ -116,6 +162,7 @@ export function App() {
     const handleUnauthorized = () => {
       setIsAuthenticated(false);
       setOverview(null);
+      setMonthsReady(false);
     };
     window.addEventListener('costlens:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('costlens:unauthorized', handleUnauthorized);
@@ -125,12 +172,10 @@ export function App() {
   useEffect(() => {
     const handleHashChange = () => {
       const next = getInitialPageFromHash();
-      if (next === 'compute') setSelectedCategory('Compute');
-      else if (next === 'storage') setSelectedCategory('Storage');
-      else if (next === 'databases') setSelectedCategory('Database');
-      else if (next === 'datatransfer') setSelectedCategory('Networking');
-      else if (next === 'ai') setSelectedCategory('AI & ML');
+      const cat = categoryForPage(next);
+      if (cat) setSelectedCategory(cat);
       setCurrentPage(next);
+      setIsMobileMenuOpen(false);
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
@@ -138,21 +183,24 @@ export function App() {
 
   // 2. Initialize & Persist Theme
   useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-    try {
-      localStorage.setItem('costlens_dark_mode', String(darkMode));
-    } catch {
-      // Ignore storage errors in private browsing
-    }
+    document.documentElement.classList.toggle('dark', darkMode);
+    document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', darkMode ? '#0f172a' : '#f8fafc');
+    writePref('costlens_dark_mode', String(darkMode));
   }, [darkMode]);
 
   // 3. Load available months once authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
+
+    // Account details: the current role (it may have been changed by an administrator) and
+    // whether this account can change its own password (.env admin: no)
+    fetchMe()
+      .then((me) => {
+        setAccountRole(me.role);
+        setCanChangePassword(me.canChangePassword);
+      })
+      .catch(() => setCanChangePassword(false));
 
     fetchAvailableMonths()
       .then((months) => {
@@ -161,7 +209,8 @@ export function App() {
           setSelectedMonth(months[0].value);
         }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => setMonthsReady(true));
   }, [isAuthenticated]);
 
   // 4. Load billing data based on selected month
@@ -199,10 +248,16 @@ export function App() {
   };
 
   useEffect(() => {
-    if (isAuthenticated && selectedMonth) {
+    if (isAuthenticated && monthsReady && selectedMonth) {
       loadData(selectedMonth);
     }
-  }, [isAuthenticated, selectedMonth]);
+  }, [isAuthenticated, monthsReady, selectedMonth]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   // Reload timeline when period changes
   useEffect(() => {
@@ -230,8 +285,11 @@ export function App() {
       setServices(sv);
       setRegions(rg);
       setDailySummary(dl);
+      setError(null);
     } catch (err: any) {
+      // e.g. the refresh rate limit (429) or AWS being unreachable: say so instead of failing silently
       console.error('Refresh error:', err);
+      setNotice({ tone: 'error', text: err?.message || 'Refresh failed. The data shown is unchanged.' });
     }
   };
 
@@ -251,21 +309,29 @@ export function App() {
     }
   };
 
-  const handleLoginSuccess = (username: string) => {
+  const handleLoginSuccess = (username: string, role?: UserRole) => {
     setCurrentUser(username);
+    setAccountRole(role || 'admin');
     setIsAuthenticated(true);
   };
 
   const handleLogout = async () => {
-    await logoutUser();
-    setIsAuthenticated(false);
-    setOverview(null);
+    try {
+      await logoutUser();
+    } finally {
+      setIsAuthenticated(false);
+      setOverview(null);
+      setMonthsReady(false);
+      setIsMobileMenuOpen(false);
+    }
   };
 
   const setPageAndHash = (page: string) => {
     setCurrentPage(page);
+    // pushState (was replaceState): the browser / phone Back button now returns to the previous
+    // page instead of leaving the app. Going back fires 'hashchange', handled above.
     if (typeof window !== 'undefined' && window.location.hash !== `#${page}`) {
-      window.history.replaceState(null, '', `#${page}`);
+      window.history.pushState(null, '', `#${page}`);
     }
   };
 
@@ -306,18 +372,9 @@ export function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (page === 'compute') {
-      setSelectedCategory('Compute');
-    } else if (page === 'storage') {
-      setSelectedCategory('Storage');
-    } else if (page === 'databases') {
-      setSelectedCategory('Database');
-    } else if (page === 'datatransfer') {
-      setSelectedCategory('Networking');
-    } else if (page === 'ai') {
-      setSelectedCategory('AI & ML');
-    }
-    setPageAndHash(page);
+    const cat = categoryForPage(page);
+    if (cat) setSelectedCategory(cat);
+    setPageAndHash(KNOWN_PAGES.has(page) ? page : 'overview');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -354,18 +411,44 @@ export function App() {
       return (
         <div className="p-8 rounded-3xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-rose-900 dark:text-rose-200 max-w-lg mx-auto text-center space-y-3">
           <div className="text-xl font-bold">Failed to Connect to AWS</div>
-          <p className="text-sm">{error}</p>
-          <button
-            onClick={() => handleProfileChange('default', true)}
-            className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md"
-          >
-            Switch to Demo Mode
-          </button>
+          <p className="text-sm break-words">{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              onClick={() => loadData()}
+              className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 font-bold text-xs shadow-sm"
+            >
+              Try Again
+            </button>
+            <button
+              onClick={() => handleProfileChange('default', true)}
+              className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md"
+            >
+              Switch to Demo Mode
+            </button>
+          </div>
         </div>
       );
     }
 
     if (!overview) return null;
+
+    // The server refuses the data anyway (403); this explains it instead of showing an error
+    if (!isPageAllowed(accountRole, currentPage)) {
+      return (
+        <div className="p-8 rounded-3xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 max-w-lg mx-auto text-center space-y-3">
+          <div className="text-lg font-black text-slate-900 dark:text-white">This page isn't part of your role</div>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Ask an administrator if you need access. Your menu shows the pages you can open.
+          </p>
+          <button
+            onClick={() => handleNavigate('overview')}
+            className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md"
+          >
+            Go to Overview
+          </button>
+        </div>
+      );
+    }
 
     switch (currentPage) {
       case 'overview':
@@ -527,6 +610,7 @@ export function App() {
             authStatus={authStatus}
             onProfileChange={handleProfileChange}
             onRefreshAuth={(newStatus) => setAuthStatus(newStatus)}
+            currentUser={currentUser}
             onCredentialsChanged={async () => {
               setLoading(true);
               try {
@@ -554,8 +638,18 @@ export function App() {
 
   return (
     <CurrencyProvider>
-      <RoleProvider>
+      <RoleProvider accountRole={accountRole}>
         <div className="min-h-screen bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 flex flex-col font-sans transition-colors print:min-h-0 print:bg-transparent">
+          <a
+            href="#main-content"
+            onClick={(e) => {
+              e.preventDefault();
+              document.getElementById('main-content')?.focus();
+            }}
+            className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-orange-600 focus:text-white focus:text-xs focus:font-bold"
+          >
+            Skip to content
+          </a>
           <div className="print:hidden">
             <Navbar
               authStatus={authStatus}
@@ -572,6 +666,7 @@ export function App() {
               onLogout={handleLogout}
               onToggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
               isMobileMenuOpen={isMobileMenuOpen}
+              onChangePassword={canChangePassword ? () => setShowPasswordDialog(true) : undefined}
             />
           </div>
 
@@ -585,13 +680,18 @@ export function App() {
                 onCloseMobile={() => setIsMobileMenuOpen(false)}
               />
             </div>
-            <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 max-w-7xl mx-auto w-full print:p-0 print:m-0 print:max-w-none print:w-full">
+            {/* pb-28 keeps the last content clear of the floating Ask button */}
+            <main
+              id="main-content"
+              tabIndex={-1}
+              className="flex-1 px-3 pt-4 pb-28 sm:px-6 sm:pt-6 lg:px-8 lg:pt-8 min-w-0 max-w-7xl mx-auto w-full focus:outline-none print:p-0 print:m-0 print:max-w-none print:w-full"
+            >
               {authStatus?.isDemoMode && selectedMonth && selectedMonth !== 'current' && availableMonths[0] && selectedMonth !== availableMonths[0].value && (
                 <div className="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-100 print:hidden">
                   Demo mode shows the same sample month whichever month you pick. Connect an AWS account to see real history.
                 </div>
               )}
-                            <ErrorBoundary onResetPage={() => handleNavigate('overview')}>
+              <ErrorBoundary key={currentPage} onResetPage={() => handleNavigate('overview')}>
                 <Suspense fallback={<div className="p-12 text-center text-slate-400 text-sm">Loading...</div>}>
                   {renderContent()}
                 </Suspense>
@@ -602,6 +702,24 @@ export function App() {
           <div className="print:hidden">
             <FloatingAskButton currentPage={currentPage} onNavigate={handleNavigate} />
           </div>
+
+          <ChangePasswordDialog open={showPasswordDialog} onClose={() => setShowPasswordDialog(false)} />
+
+          {notice && (
+            <div
+              role={notice.tone === 'error' ? 'alert' : 'status'}
+              className={`fixed z-50 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-sm top-[4.75rem] px-4 py-3 rounded-2xl shadow-xl border text-xs font-semibold flex items-start gap-3 print:hidden ${
+                notice.tone === 'error'
+                  ? 'bg-rose-50 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-100'
+                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <span className="flex-1 break-words">{notice.text}</span>
+              <button onClick={() => setNotice(null)} aria-label="Dismiss message" className="-m-1 p-1 rounded-lg opacity-70 hover:opacity-100">
+                ✕
+              </button>
+            </div>
+          )}
         </div>
       </RoleProvider>
     </CurrencyProvider>

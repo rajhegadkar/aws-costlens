@@ -32,6 +32,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   handleRetry = (): void => {
+    // After an upgrade the old page chunks no longer exist on the server; React caches the failed
+    // import, so only a full reload fetches the new version.
+    if (/dynamically imported module|Loading chunk|Importing a module script failed/i.test(this.state.error?.message || '')) {
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, error: null });
   };
 

@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const outputs = ['dist/index.html', 'dist-server/server/index.js'];
-const sources = ['server', 'shared', 'src', 'index.html', 'package.json', 'vite.config.ts', 'tsconfig.json', 'tsconfig.server.json', 'tailwind.config.js'];
+const sources = ['server', 'shared', 'src', 'public', 'index.html', 'package.json', 'vite.config.ts', 'tsconfig.json', 'tsconfig.server.json', 'tailwind.config.js'];
 
 function newestMtime(p) {
   let st;

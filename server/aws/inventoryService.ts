@@ -2,7 +2,7 @@ import { EC2Client, DescribeInstancesCommand, DescribeVolumesCommand, DescribeRe
 import { S3Client, ListBucketsCommand, GetBucketTaggingCommand, GetBucketLocationCommand } from '@aws-sdk/client-s3';
 import { RDSClient, DescribeDBInstancesCommand } from '@aws-sdk/client-rds';
 import { getLinkedRoles, linkedClientConfig } from './linkedAccounts.js';
-import { LookupEventsCommand } from '@aws-sdk/client-cloudtrail';
+import { LookupEventsCommand, type Event as CtEvent } from '@aws-sdk/client-cloudtrail';
 import { CloudWatchClient, ListMetricsCommand, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import {
   getEc2Client,
@@ -909,7 +909,8 @@ export class InventoryService {
     const safeLimit = Math.min(200, Math.max(1, limit));
 
     if (isDemoModeEnabled()) {
-      return this.getMockCloudTrailActivity();
+      const mock = this.getMockCloudTrailActivity();
+      return { ...mock, events: mock.events.slice(0, safeLimit) };
     }
 
     const auth = await CostExplorerService.getAuthStatus();
@@ -925,11 +926,23 @@ export class InventoryService {
     try {
       const ctRegion = auth.region || 'ap-south-1';
       const ctClient = getCloudTrailClient(ctRegion);
-      const ctRes = await executeSafeReadOnlyOperation('LookupEvents', async () => {
-        return await ctClient.send(new LookupEventsCommand({ MaxResults: safeLimit }));
-      });
+      // CloudTrail LookupEvents accepts MaxResults 1..50. Asking for more (the page asks for 60 by
+      // default) was rejected by AWS with a ValidationException, so the Activity page always failed
+      // on live accounts. Page through NextToken until the requested number of events is reached.
+      const rawEvents: CtEvent[] = [];
+      let nextToken: string | undefined;
+      for (let page = 0; page < 4 && rawEvents.length < safeLimit; page++) {
+        const ctRes = await executeSafeReadOnlyOperation('LookupEvents', async () => {
+          return await ctClient.send(
+            new LookupEventsCommand({ MaxResults: Math.min(50, safeLimit - rawEvents.length), NextToken: nextToken })
+          );
+        });
+        rawEvents.push(...(ctRes.Events || []));
+        nextToken = ctRes.NextToken;
+        if (!nextToken) break;
+      }
 
-      const events: CloudTrailActivityItem[] = (ctRes.Events || []).map(ev => {
+      const events: CloudTrailActivityItem[] = rawEvents.slice(0, safeLimit).map(ev => {
         return {
           eventId: ev.EventId || String(Math.random()),
           eventTime: ev.EventTime ? new Date(ev.EventTime).toISOString() : new Date().toISOString(),

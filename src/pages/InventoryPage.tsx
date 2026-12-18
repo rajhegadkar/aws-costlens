@@ -143,7 +143,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
 
       {/* KPI Cards */}
       {inventory && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="p-5 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center justify-between">
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -216,7 +216,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
 
       {/* Tabs, Sort Controls & Search */}
       <div className="p-4 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 print:hidden">
-        <div className="flex items-center space-x-2 flex-wrap gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setActiveTab('ec2')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
@@ -252,12 +252,13 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           {activeTab === 'ec2' && (
             <>
-              <div className="flex items-center space-x-1 p-1 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-700/50 rounded-xl max-w-full">
                 {(['all', 'running', 'stopped'] as const).map((st) => (
                   <button
                     key={st}
                     onClick={() => setStateFilter(st)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold capitalize transition-all ${
+                    aria-pressed={stateFilter === st}
+                    className={`px-3 py-2 sm:py-1 rounded-lg text-xs font-bold capitalize transition-all ${
                       stateFilter === st
                         ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                         : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -274,7 +275,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                   value={ec2SortBy}
                   onChange={(e) => setEc2SortBy(e.target.value as any)}
                   aria-label="Sort EC2 instances by"
-                  className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer py-1"
                 >
                   <option value="cost-desc" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Highest Cost</option>
                   <option value="state" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Running First</option>
@@ -291,7 +292,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                 value={s3SortBy}
                 onChange={(e) => setS3SortBy(e.target.value as any)}
                 aria-label="Sort S3 buckets by"
-                className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                className="bg-transparent font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer py-1"
               >
                 <option value="cost-desc" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Highest Billing</option>
                 <option value="size-desc" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100">Sort: Largest Size (GB)</option>
@@ -481,7 +482,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="w-full text-left text-sm min-w-[640px]">
               <thead className="bg-slate-50/70 dark:bg-slate-700/40 border-b border-slate-100 dark:border-slate-700 text-xs font-bold uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="py-3.5 px-4">#</th>
@@ -513,7 +514,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
                           {idx + 1}
                         </td>
                         <td className="py-3.5 px-4">
-                          <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                             <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
                               {b.name}
                             </span>
@@ -616,7 +617,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ selectedMonth, onN
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="w-full text-left text-sm min-w-[640px]">
                 <thead className="bg-slate-50/70 dark:bg-slate-700/40 border-b border-slate-100 dark:border-slate-700 text-xs font-bold uppercase tracking-wider text-slate-500">
                   <tr>
                     <th className="py-3.5 px-4">DB Identifier</th>

@@ -117,11 +117,14 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
       {/* Services Table */}
       <div className="rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full text-left text-sm min-w-[520px]">
             <thead className="bg-slate-50/70 dark:bg-slate-700/40 border-b border-slate-100 dark:border-slate-700 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               <tr>
                 <th
                   onClick={() => handleSort('serviceName')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('serviceName'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'serviceName' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-4 cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center space-x-1.5">
@@ -132,6 +135,9 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                 <th className="py-3.5 px-3">Category</th>
                 <th
                   onClick={() => handleSort('currentMonth')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('currentMonth'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'currentMonth' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-3 text-right cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center justify-end space-x-1.5">
@@ -141,6 +147,9 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                 </th>
                 <th
                   onClick={() => handleSort('previousMonth')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('previousMonth'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'previousMonth' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-3 text-right cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center justify-end space-x-1.5">
@@ -150,6 +159,9 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                 </th>
                 <th
                   onClick={() => handleSort('changeAmount')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('changeAmount'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'changeAmount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-3 text-right cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center justify-end space-x-1.5">
@@ -159,6 +171,9 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                 </th>
                 <th
                   onClick={() => handleSort('changePercent')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('changePercent'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'changePercent' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-3 text-right cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center justify-end space-x-1.5">
@@ -168,6 +183,9 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({ services, onSelectSe
                 </th>
                 <th
                   onClick={() => handleSort('percentOfTotal')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort('percentOfTotal'); } }}
+                  tabIndex={0}
+                  aria-sort={sortField === 'percentOfTotal' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
                   className="py-3.5 px-3 text-right cursor-pointer hover:text-slate-900 dark:hover:text-white"
                 >
                   <div className="flex items-center justify-end space-x-1.5">

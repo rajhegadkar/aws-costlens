@@ -34,9 +34,11 @@ import {
   authenticateUser,
   verifyToken,
   invalidateToken,
+  invalidateUserSessions,
   isUsingDefaultCredentials,
   getBearerToken
 } from '../security/auth.js';
+import { addUser, deleteUser, listUsers, updateUser, verifyFileUser, envAdminUsername } from '../security/userStore.js';
 import { loginRateLimiter, refreshRateLimiter, credentialRateLimiter } from '../security/rateLimiter.js';
 import { setAppCredentials, clearAppCredentials, getCredentialSummary } from '../aws/credentialStore.js';
 import type { DeepDiveCategory } from '../../shared/types.js';
@@ -106,8 +108,16 @@ const VALID_CATEGORIES: DeepDiveCategory[] = [
   'AI & ML'
 ];
 
+/**
+ * Express has already percent-decoded route parameters. Decoding again broke names that contain a
+ * literal '%' (URIError -> HTTP 500) and changed names that contain '%20'-like text.
+ */
+function routeParam(raw: unknown): string {
+  return String(Array.isArray(raw) ? raw[0] : (raw ?? ''));
+}
+
 function normalizeCategoryParam(raw: string): DeepDiveCategory | null {
-  const decoded = decodeURIComponent(raw || '').trim();
+  const decoded = (raw || '').trim();
   const match = VALID_CATEGORIES.find(c => c.toLowerCase() === decoded.toLowerCase());
   if (match) return match;
   if (decoded.toLowerCase() === 'ai' || decoded.toLowerCase() === 'ai-ml') {
@@ -132,7 +142,7 @@ apiRouter.post('/auth/login', loginRateLimiter, (req: Request, res: Response) =>
     return res.json({
       success: true,
       token: result.token,
-      user: { username: String(username).trim() }
+      user: { username: result.username || String(username).trim(), role: result.role || 'admin' }
     });
   }
 
@@ -143,7 +153,7 @@ apiRouter.get('/auth/verify', (req: Request, res: Response) => {
   const token = getBearerToken(req);
   const result = verifyToken(token);
   if (result.valid) {
-    return res.json({ valid: true, username: result.username });
+    return res.json({ valid: true, username: result.username, role: result.role });
   }
   return res.status(401).json({ valid: false, error: 'Invalid or expired session' });
 });
@@ -154,6 +164,73 @@ apiRouter.post('/auth/logout', (req: Request, res: Response) => {
     invalidateToken(token);
   }
   return res.json({ success: true, message: 'Logged out successfully' });
+});
+
+// ==========================================
+// 1A. ACCOUNTS & ROLES (December 2026)
+// ==========================================
+
+apiRouter.get('/auth/me', (req: Request, res: Response) => {
+  const username = String((req as any).user || '');
+  const isEnvAdmin = username === envAdminUsername();
+  res.json({ username, role: (req as any).role, source: isEnvAdmin ? 'env' : 'file', canChangePassword: !isEnvAdmin });
+});
+
+/** Any signed-in account from users.json can change its own password. */
+apiRouter.post('/auth/password', loginRateLimiter, (req: Request, res: Response) => {
+  try {
+    const username = String((req as any).user || '');
+    if (username === envAdminUsername()) {
+      throw new HttpError(400, 'The administrator password is set in the .env file (APP_ADMIN_PASSWORD).');
+    }
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== 'string' || !verifyFileUser(username, currentPassword)) {
+      throw new HttpError(400, 'Your current password is not correct.');
+    }
+    updateUser(username, { password: newPassword });
+    // Sign out the account's other devices; this one stays signed in
+    invalidateUserSessions(username, getBearerToken(req));
+    res.json({ success: true });
+  } catch (err: any) {
+    fail(res, err);
+  }
+});
+
+// Administrator only (shared/roles.ts denies these to every other role)
+apiRouter.get('/auth/users', (_req: Request, res: Response) => {
+  res.json({ users: listUsers() });
+});
+
+apiRouter.post('/auth/users', (req: Request, res: Response) => {
+  try {
+    const { username, password, role } = req.body || {};
+    res.json({ success: true, users: addUser({ username, password, role }) });
+  } catch (err: any) {
+    fail(res, err);
+  }
+});
+
+apiRouter.patch('/auth/users/:username', (req: Request, res: Response) => {
+  try {
+    const target = routeParam(req.params.username);
+    const { role, password } = req.body || {};
+    const users = updateUser(target, { role, password });
+    if (password !== undefined) invalidateUserSessions(target);
+    res.json({ success: true, users });
+  } catch (err: any) {
+    fail(res, err);
+  }
+});
+
+apiRouter.delete('/auth/users/:username', (req: Request, res: Response) => {
+  try {
+    const target = routeParam(req.params.username);
+    const users = deleteUser(target);
+    invalidateUserSessions(target);
+    res.json({ success: true, users });
+  } catch (err: any) {
+    fail(res, err);
+  }
 });
 
 apiRouter.get('/auth/status', async (req: Request, res: Response) => {
@@ -336,8 +413,7 @@ apiRouter.get('/cost/services', async (req: Request, res: Response) => {
 
 apiRouter.get('/cost/services/:serviceName', async (req: Request, res: Response) => {
   try {
-    const rawParam = req.params.serviceName;
-    const serviceName = decodeURIComponent(Array.isArray(rawParam) ? rawParam[0] : (rawParam || '')).trim();
+    const serviceName = routeParam(req.params.serviceName).trim();
     if (!serviceName || serviceName.length > MAX_SERVICE_NAME_LENGTH) {
       return res.status(400).json({ error: 'A valid service name is required' });
     }
@@ -790,11 +866,11 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
 
 apiRouter.get(['/cost/categories/:category', '/cost/category/:category'], async (req: Request, res: Response) => {
   try {
-    const rawCat = Array.isArray(req.params.category) ? req.params.category[0] : req.params.category;
+    const rawCat = routeParam(req.params.category);
     const cat = normalizeCategoryParam(rawCat);
     if (!cat) {
       return res.status(400).json({
-        error: `Unsupported category "${rawCat}". Valid categories: ${VALID_CATEGORIES.join(', ')}`
+        error: `Unsupported category "${rawCat.slice(0, 60)}". Valid categories: ${VALID_CATEGORIES.join(', ')}`
       });
     }
     const month = (req.query.month as string) || undefined;

@@ -2,11 +2,17 @@ const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://127.0.0.1:4000';
 const fs = require('fs');
 fs.mkdirSync('sweep', { recursive: true });
-const PAGES = ['overview','invoice','inventory','activity','services','drilldown','regions','daily','ask','categories','compute','storage','databases','datatransfer','ai','departments','waste','forecast','executive','tags','accounts','anomalies','glossary','export','settings'];
+const PAGES = ['overview','invoice','inventory','activity','services','serviceDetail','drilldown','regions','daily','ask','categories','compute','storage','databases','datatransfer','ai','departments','waste','forecast','executive','tags','accounts','anomalies','glossary','export','settings'];
 const VIEWS = [
-  { name: 'desktop', viewport: { width: 1440, height: 900 }, dark: false },
+  { name: 'phone320', viewport: { width: 320, height: 568 }, dark: false, mobile: true },
   { name: 'mobile', viewport: { width: 390, height: 844 }, dark: false, mobile: true },
-  { name: 'dark', viewport: { width: 1280, height: 800 }, dark: true }
+  { name: 'landscape', viewport: { width: 844, height: 390 }, dark: false, mobile: true },
+  { name: 'tablet', viewport: { width: 768, height: 1024 }, dark: false, mobile: true },
+  { name: 'tablet-landscape', viewport: { width: 1024, height: 768 }, dark: false, mobile: true },
+  { name: 'laptop', viewport: { width: 1366, height: 768 }, dark: false },
+  { name: 'desktop', viewport: { width: 1440, height: 900 }, dark: false },
+  { name: 'dark', viewport: { width: 1280, height: 800 }, dark: true },
+  { name: 'dark-mobile', viewport: { width: 390, height: 844 }, dark: true, mobile: true }
 ];
 (async () => {
   const b = await chromium.launch();

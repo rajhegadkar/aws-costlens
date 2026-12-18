@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import type { DepartmentAllocationRule } from '../../shared/types.js';
+import { useModal } from '../utils/useModal.js';
+import { useRole } from '../context/RoleContext.js';
 import { APP_VERSION } from '../../shared/version.js';
 import {
   Building2,
@@ -47,6 +50,13 @@ interface DepartmentBifurcationPageProps {
   selectedMonth?: string;
 }
 
+const RULE_LABELS: Record<string, string> = {
+  name_contains: 'Name contains',
+  name_prefix: 'Name starts with',
+  tag: 'Tag',
+  resource_id: 'Resource'
+};
+
 const COLOR_CLASSES: Record<string, { bg: string; text: string; border: string; badge: string }> = {
   blue: { bg: 'bg-blue-50 dark:bg-blue-950/40', text: 'text-blue-700 dark:text-blue-300', border: 'border-blue-200 dark:border-blue-800', badge: 'bg-blue-500' },
   purple: { bg: 'bg-purple-50 dark:bg-purple-950/40', text: 'text-purple-700 dark:text-purple-300', border: 'border-purple-200 dark:border-purple-800', badge: 'bg-purple-500' },
@@ -67,6 +77,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const [showConfigModal, setShowConfigModal] = useState(false);
+  // Viewers and DevOps see the report; only administrators and finance change departments
+  const { canEditDepartments } = useRole();
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [showSharedDetails, setShowSharedDetails] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +94,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
   const [newDeptColor, setNewDeptColor] = useState('blue');
   const [newDeptBudget, setNewDeptBudget] = useState<string>('50');
   const [rulePattern, setRulePattern] = useState('');
-  const [ruleType, setRuleType] = useState<'name_prefix' | 'name_contains' | 'tag'>('name_contains');
+  // Rules of the department being edited or created; shown in the dialog with remove buttons
+  const [editRules, setEditRules] = useState<DepartmentAllocationRule[]>([]);
+  const deptFormRef = React.useRef<HTMLFormElement>(null);
+  const [ruleType, setRuleType] = useState<DepartmentAllocationRule['matchType']>('name_contains');
 
   const latest = useLatestRequest();
   const loadData = (showRefresh = false) => {
@@ -172,25 +189,51 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
     }
   };
 
+  const makeRule = (deptId: string, type: DepartmentAllocationRule['matchType'], pattern: string): DepartmentAllocationRule => ({
+    id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    targetDepartmentId: deptId,
+    matchType: type,
+    pattern: pattern.trim(),
+    priority: 5
+  });
+  const hasRule = (list: DepartmentAllocationRule[], r: DepartmentAllocationRule) =>
+    list.some(x => x.matchType === r.matchType && x.pattern.toLowerCase() === r.pattern.toLowerCase());
+
+  const startEditing = (deptId: string | null) => {
+    const def = deptId ? departmentsList.find(d => d.id === deptId) : undefined;
+    setEditingDeptId(def ? def.id : null);
+    setNewDeptName(def?.name || '');
+    setNewDeptDesc(def?.description || '');
+    setNewDeptColor(def?.color || 'blue');
+    setNewDeptBudget(def?.budget !== undefined ? def.budget.toString() : '50');
+    setEditRules(def ? [...(def.allocationRules || [])] : []);
+    setRulePattern('');
+    setConfigError(null);
+    // The edit form is below the department list; bring it into view
+    if (def) window.requestAnimationFrame(() => deptFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+
+  useModal(showConfigModal, () => {
+    setShowConfigModal(false);
+    setEditingDeptId(null);
+    setConfigError(null);
+  });
+
   const handleCreateOrUpdateDept = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDeptName.trim()) return;
 
     const deptId = editingDeptId || `dept-custom-${Date.now()}`;
-    const newRules = rulePattern.trim()
-      ? [
-          {
-            id: `rule_${Date.now()}`,
-            targetDepartmentId: deptId,
-            matchType: ruleType,
-            pattern: rulePattern.trim(),
-            priority: 5
-          }
-        ]
-      : [];
-
     const parsedBudget = parseFloat(newDeptBudget);
     const budgetVal = !isNaN(parsedBudget) && parsedBudget >= 0 ? parsedBudget : 50;
+
+    // The dialog lists the department's rules (add / remove). A rule still typed in the boxes but
+    // not added yet is included too, so it is not lost on save.
+    const pending = rulePattern.trim() ? makeRule(deptId, ruleType, rulePattern) : null;
+    const mergedRules = [...editRules, ...(pending && !hasRule(editRules, pending) ? [pending] : [])].map(r => ({
+      ...r,
+      targetDepartmentId: deptId
+    }));
 
     const newDept: DepartmentDefinition = {
       id: deptId,
@@ -198,7 +241,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       description: newDeptDesc.trim() || 'Custom organizational department',
       color: newDeptColor,
       budget: budgetVal,
-      allocationRules: newRules
+      allocationRules: mergedRules
     };
 
     let updated: DepartmentDefinition[];
@@ -208,6 +251,8 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       updated = [...departmentsList, newDept];
     }
 
+    setConfigError(null);
+    setSavingConfig(true);
     try {
       const saved = await saveDepartmentConfig(updated);
       setDepartmentsList(saved);
@@ -216,9 +261,14 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       setNewDeptDesc('');
       setNewDeptBudget('50');
       setRulePattern('');
+      setEditRules([]);
       loadData(true);
-    } catch (err) {
+    } catch (err: any) {
+      // Previously only logged to the console, so a rejected save looked like a dead button
       console.error('Failed to save department:', err);
+      setConfigError(err?.message || 'Could not save the department. Please check the values and try again.');
+    } finally {
+      setSavingConfig(false);
     }
   };
 
@@ -228,8 +278,9 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       const updated = await deleteDepartment(deptId);
       setDepartmentsList(updated);
       loadData(true);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete department:', err);
+      window.alert(err?.message || 'Could not delete the department.');
     }
   };
 
@@ -338,8 +389,11 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
-            onClick={() => setShowConfigModal(true)}
-            className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-750 transition-all shadow-sm"
+            onClick={() => {
+              startEditing(null);
+              setShowConfigModal(true);
+            }}
+            className={`${canEditDepartments ? 'flex' : 'hidden'} items-center space-x-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-750 transition-all shadow-sm`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-brand-500" />
             <span>Customize Departments & Rules</span>
@@ -369,6 +423,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             disabled={refreshing}
             className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-all shadow-sm"
             title="Refresh Reconciled Report"
+            aria-label="Refresh department report"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-orange-500' : ''}`} />
           </button>
@@ -491,7 +546,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       </div>
 
       {/* Department Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 print:grid-cols-3 print:gap-3 gap-3.5 print-break-inside-avoid">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 print:grid-cols-3 print:gap-3 gap-3.5 print-break-inside-avoid">
         {report.departments.filter(d => d.departmentId !== 'unallocated').map((dept) => {
           const colors = COLOR_CLASSES[dept.color] || COLOR_CLASSES.blue;
           const isSelected = activeDeptFilter === dept.departmentId;
@@ -521,7 +576,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 </div>
 
                 <div className="mt-2">
-                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-white line-clamp-1" title={dept.departmentName}>
+                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-white line-clamp-2" title={dept.departmentName}>
                     {dept.departmentName}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
@@ -551,27 +606,23 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                         / {formatCurrency(dept.budget, 0)} limit
                       </span>
                     ) : null}
-                    <button
+                    {canEditDepartments && <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        const targetDef = departmentsList.find((d) => d.id === dept.departmentId);
-                        setEditingDeptId(dept.departmentId);
-                        setNewDeptName(dept.departmentName);
-                        setNewDeptDesc(dept.description);
-                        setNewDeptColor(targetDef?.color || 'blue');
-                        setNewDeptBudget(dept.budget !== undefined ? dept.budget.toString() : '50');
+                        startEditing(dept.departmentId);
                         setShowConfigModal(true);
                       }}
-                      className="p-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                      className="p-2 -m-1 rounded-md text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                       title={`Edit monthly budget limit for ${dept.departmentName}`}
+                      aria-label={`Edit ${dept.departmentName}`}
                     >
                       <Edit2 className="w-3 h-3" />
-                    </button>
+                    </button>}
                   </div>
                 </div>
 
-                {dept.budget && (
+                {dept.budget ? (
                   <div className="mt-1.5 space-y-1">
                     <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
                       <div
@@ -600,7 +651,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                       </span>
                     </div>
                   </div>
-                )}
+                ) : null}
 
                 <div className="text-[10px] text-slate-400 flex items-center justify-between mt-2 pt-1 border-t border-slate-100 dark:border-slate-700/40">
                   <span>{dept.resourceCount} resources</span>
@@ -738,7 +789,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
       {/* Filter and Search Bar */}
       <div className="p-4 rounded-3xl bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto min-w-0">
-          <div className="flex items-center space-x-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold max-w-full">
             <button
               onClick={() => setActiveDeptFilter('all')}
               className={`px-3 py-1.5 rounded-xl transition-all ${
@@ -779,7 +830,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             )}
           </div>
 
-          <div className="flex items-center space-x-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-750 text-xs font-semibold max-w-full">
             {(['all', 'EC2', 'S3', 'RDS', 'Bedrock', 'Other'] as const).map((t) => (
               <button
                 key={t}
@@ -849,7 +900,15 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
                 return (
                   <React.Fragment key={res.resourceId}>
-                    <tr className={`hover:bg-slate-50/60 dark:hover:bg-slate-750/50 transition-colors print-row-avoid ${res.departmentId === 'unallocated' ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''}`}>
+                    <tr
+                      onClick={(e) => {
+                        // The table text promises "click any row for the breakdown"; previously only the
+                        // small chevron worked. Clicks on the department picker are ignored here.
+                        if ((e.target as HTMLElement).closest('select, button, a, input')) return;
+                        setExpandedRow(isExpanded ? null : res.resourceId);
+                      }}
+                      className={`cursor-pointer hover:bg-slate-50/60 dark:hover:bg-slate-750/50 transition-colors print-row-avoid ${res.departmentId === 'unallocated' ? 'bg-rose-50/30 dark:bg-rose-950/20' : ''}`}
+                    >
                       <td className="py-3.5 px-4">
                         <div className="flex items-center space-x-2.5">
                           <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 shrink-0">
@@ -892,6 +951,9 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                         <div className="flex items-center space-x-2">
                           <select
                             value={res.departmentId}
+                            disabled={!canEditDepartments}
+                            aria-label={`Department for ${res.resourceName}`}
+                            title={canEditDepartments ? undefined : 'Only administrators and finance can reassign resources'}
                             onChange={(e) => handleAssignDepartment(res.resourceId, e.target.value, res.resourceName)}
                             className={`text-xs font-bold rounded-xl px-2.5 py-1 border transition-colors cursor-pointer dark:bg-slate-800 print:hidden ${colors.bg} ${colors.text} ${colors.border}`}
                           >
@@ -913,7 +975,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                             {res.departmentName}
                           </div>
                           <span
-                            className="text-[9px] uppercase font-bold text-slate-400 print:hidden"
+                            className="text-[10px] uppercase font-bold text-slate-400 print:hidden"
                             title={`Assigned by: ${res.departmentSource}`}
                           >
                             [{res.departmentSource}]
@@ -962,8 +1024,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
                       <td className="py-3.5 px-3 text-center print:hidden">
                         <button
-                          onClick={() => setExpandedRow(isExpanded ? null : res.resourceId)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                          onClick={(e) => { e.stopPropagation(); setExpandedRow(isExpanded ? null : res.resourceId); }}
+                          aria-expanded={isExpanded}
+                          aria-label={isExpanded ? `Hide cost breakdown for ${res.resourceName}` : `Show cost breakdown for ${res.resourceName}`}
+                          className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                           title="Show calculation formula and explanation"
                         >
                           {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -1006,7 +1070,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                                       <tr key={`c${i}`}>
                                         <td className="py-0.5 pr-3 text-slate-700 dark:text-slate-200 font-semibold">
                                           {i === 0 ? '' : '+ '}{c.label}
-                                          <span className={`ml-1.5 px-1 rounded text-[9px] font-bold uppercase ${c.exact ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'}`}>
+                                          <span className={`ml-1.5 px-1 rounded text-[10px] font-bold uppercase ${c.exact ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'}`}>
                                             {c.exact ? 'exact' : 'estimate'}
                                           </span>
                                         </td>
@@ -1251,8 +1315,19 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
       {/* Modal: Custom Department & Allocation Rules */}
       {showConfigModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-slate-800 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[90vh] overflow-y-auto space-y-5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customize departments and allocation rules"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowConfigModal(false);
+              setEditingDeptId(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div className="bg-white dark:bg-slate-800 rounded-t-3xl sm:rounded-3xl max-w-2xl w-full p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[92dvh] sm:max-h-[90dvh] overflow-y-auto overscroll-contain space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-700">
               <div>
                 <h3 className="text-lg font-black text-slate-900 dark:text-white">
@@ -1306,22 +1381,18 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
 
                       <div className="flex items-center space-x-1.5">
                         <button
-                          onClick={() => {
-                            setEditingDeptId(dept.id);
-                            setNewDeptName(dept.name);
-                            setNewDeptDesc(dept.description);
-                            setNewDeptColor(dept.color);
-                            setNewDeptBudget(dept.budget !== undefined ? dept.budget.toString() : '50');
-                          }}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
-                          title="Edit department and budget"
+                          onClick={() => startEditing(dept.id)}
+                          className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                          title="Edit department, budget and rules"
+                          aria-label={`Edit ${dept.name}`}
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleDeleteDept(dept.id)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                           title="Delete department"
+                          aria-label={`Delete ${dept.name}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1333,7 +1404,7 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
             </div>
 
             {/* Create or Edit Form */}
-            <form onSubmit={handleCreateOrUpdateDept} className="p-4 rounded-2xl bg-slate-100/70 dark:bg-slate-750 border border-slate-200 dark:border-slate-700 space-y-3">
+            <form ref={deptFormRef} onSubmit={handleCreateOrUpdateDept} className="scroll-mt-4 p-4 rounded-2xl bg-slate-100/70 dark:bg-slate-750 border border-slate-200 dark:border-slate-700 space-y-3">
               <span className="text-xs font-black text-slate-900 dark:text-white block">
                 {editingDeptId ? 'Edit Department & Budget' : 'Add New Custom Department & Budget'}
               </span>
@@ -1398,40 +1469,100 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 />
               </div>
 
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase">
-                  Automatic Matching Rule (Optional)
-                </label>
-                <div className="flex gap-2">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="block text-[10px] font-bold text-slate-500 uppercase">
+                    Automatic matching rules ({editRules.length})
+                  </span>
+                  <span className="text-[10px] text-slate-400">A resource goes to the first department whose rule matches</span>
+                </div>
+                {editRules.length > 0 ? (
+                  <ul className="space-y-1.5" aria-label="Allocation rules">
+                    {editRules.map((r) => (
+                      <li
+                        key={r.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                      >
+                        <span className="min-w-0 text-xs text-slate-700 dark:text-slate-200">
+                          <span className="font-bold text-slate-500 dark:text-slate-400 mr-1.5">{RULE_LABELS[r.matchType] || r.matchType}</span>
+                          <code className="font-mono break-all">{r.pattern}</code>
+                          {r.matchType === 'resource_id' && r.description ? (
+                            <span className="text-slate-400"> ({r.description})</span>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditRules(list => list.filter(x => x.id !== r.id))}
+                          aria-label={`Remove rule ${RULE_LABELS[r.matchType] || r.matchType} ${r.pattern}`}
+                          title="Remove rule"
+                          className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[11px] text-slate-400">
+                    No rules yet. Resources reach this department through rules or by being assigned in the table.
+                  </p>
+                )}
+                <div className="flex flex-col sm:flex-row gap-2">
                   <select
                     value={ruleType}
+                    aria-label="Rule type"
                     onChange={(e: any) => setRuleType(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white"
+                    className="px-2.5 py-2 sm:py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white"
                   >
                     <option value="name_contains">Name contains</option>
                     <option value="name_prefix">Name starts with</option>
                     <option value="tag">AWS Tag (Key=Value)</option>
+                    <option value="resource_id">Resource ID</option>
                   </select>
                   <input
                     type="text"
+                    aria-label="Rule pattern"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder="e.g. mobile or Project=ios-app"
                     value={rulePattern}
                     onChange={(e) => setRulePattern(e.target.value)}
-                    className="flex-1 px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && rulePattern.trim()) {
+                        e.preventDefault();
+                        const r = makeRule(editingDeptId || 'new', ruleType, rulePattern);
+                        if (!hasRule(editRules, r)) setEditRules(list => [...list, r]);
+                        setRulePattern('');
+                      }
+                    }}
+                    className="flex-1 px-3 py-2 sm:py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white"
                   />
+                  <button
+                    type="button"
+                    disabled={!rulePattern.trim()}
+                    onClick={() => {
+                      const r = makeRule(editingDeptId || 'new', ruleType, rulePattern);
+                      if (!hasRule(editRules, r)) setEditRules(list => [...list, r]);
+                      setRulePattern('');
+                    }}
+                    className="px-3 py-2 sm:py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold disabled:opacity-40"
+                  >
+                    Add rule
+                  </button>
                 </div>
               </div>
 
-              <div className="flex justify-end space-x-2 pt-2">
+              {configError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-800 dark:text-rose-200 break-words">
+                  {configError}
+                </div>
+              )}
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 {editingDeptId && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingDeptId(null);
-                      setNewDeptName('');
-                      setNewDeptDesc('');
-                      setNewDeptBudget('50');
-                    }}
+                    onClick={() => startEditing(null)}
                     className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-600 dark:text-slate-300"
                   >
                     Cancel
@@ -1439,9 +1570,10 @@ export const DepartmentBifurcationPage: React.FC<DepartmentBifurcationPageProps>
                 )}
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-xl bg-orange-500 text-white font-bold text-xs hover:bg-orange-600 transition-colors shadow-sm"
+                  disabled={savingConfig}
+                  className="px-4 py-2 rounded-xl bg-orange-500 text-white font-bold text-xs hover:bg-orange-600 disabled:opacity-60 transition-colors shadow-sm"
                 >
-                  {editingDeptId ? 'Save Changes' : 'Create Department'}
+                  {savingConfig ? 'Saving…' : editingDeptId ? 'Save Changes' : 'Create Department'}
                 </button>
               </div>
             </form>

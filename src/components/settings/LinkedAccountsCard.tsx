@@ -134,6 +134,8 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({ connecte
               Role ARN
               <input
                 className={inputCls}
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={roleArn}
                 onChange={e => setRoleArn(e.target.value)}
                 placeholder="arn:aws:iam::123456789012:role/CostLensReadOnly"
@@ -143,7 +145,7 @@ export const LinkedAccountsCard: React.FC<LinkedAccountsCardProps> = ({ connecte
             </label>
             <label className="text-[11px] font-semibold text-slate-500">
               External ID (optional)
-              <input className={inputCls} value={externalId} onChange={e => setExternalId(e.target.value)} autoComplete="off" spellCheck={false} />
+              <input className={inputCls} value={externalId} onChange={e => setExternalId(e.target.value)} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
             </label>
             <button
               type="submit"

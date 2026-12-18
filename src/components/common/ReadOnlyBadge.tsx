@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
+import { useModal } from '../../utils/useModal.js';
 import { ShieldCheck, Lock, Info, X } from 'lucide-react';
 
 export const ReadOnlyBadge: React.FC = () => {
   const [showModal, setShowModal] = useState(false);
+  useModal(showModal, () => setShowModal(false));
 
   return (
     <>
@@ -18,8 +20,14 @@ export const ReadOnlyBadge: React.FC = () => {
       </button>
 
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Read-only safety layer"
+          onClick={(e) => e.target === e.currentTarget && setShowModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-700">
               <div className="flex items-center space-x-3">
                 <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">

@@ -17,20 +17,25 @@ import { refreshPermissions } from '../api/client.js';
 import { AccessKeyCard } from '../components/settings/AccessKeyCard.js';
 import { LinkedAccountsCard } from '../components/settings/LinkedAccountsCard.js';
 import { ApiUsageCard } from '../components/settings/ApiUsageCard.js';
+import { UsersCard } from '../components/settings/UsersCard.js';
+import { useRole } from '../context/RoleContext.js';
 
 interface SettingsPageProps {
   authStatus: AuthStatus | null;
   onProfileChange: (profile: string, demoMode?: boolean) => void;
   onRefreshAuth: (newStatus: AuthStatus) => void;
   onCredentialsChanged?: () => void | Promise<void>;
+  currentUser?: string;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   authStatus,
   onProfileChange,
   onRefreshAuth,
-  onCredentialsChanged
+  onCredentialsChanged,
+  currentUser = 'admin'
 }) => {
+  const { isAdmin } = useRole();
   const [testing, setTesting] = useState(false);
   const [copiedPolicy, setCopiedPolicy] = useState(false);
 
@@ -204,10 +209,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <h3 className="text-base font-bold text-slate-900 dark:text-white">
           Active Operation Mode
         </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div
+        {!isAdmin && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Currently using <strong>{authStatus?.isDemoMode ? 'demo data' : 'live AWS data'}</strong>. Only an administrator can change the AWS connection.
+          </p>
+        )}
+        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${isAdmin ? '' : 'hidden'}`}>
+          <button
+            type="button"
+            aria-pressed={!!authStatus?.isDemoMode}
             onClick={() => onProfileChange('default', true)}
-            className={`p-4 rounded-2xl border cursor-pointer transition-all ${
+            className={`text-left p-4 rounded-2xl border cursor-pointer transition-all ${
               authStatus?.isDemoMode
                 ? 'border-brand-500 bg-brand-50/50 dark:bg-brand-950/30'
                 : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
@@ -222,11 +234,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
               Explores all dashboard features, graphs, drill-downs, and anomalies using safe simulated data without connecting to AWS or incurring API query fees.
             </p>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
+            aria-pressed={!authStatus?.isDemoMode}
             onClick={() => onProfileChange('default', false)}
-            className={`p-4 rounded-2xl border cursor-pointer transition-all ${
+            className={`text-left p-4 rounded-2xl border cursor-pointer transition-all ${
               !authStatus?.isDemoMode
                 ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/30'
                 : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
@@ -241,19 +255,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
               Connects to your live AWS account using an access key entered below, an AWS profile or SSO (<code className="font-mono">~/.aws</code>), or keys in <code className="font-mono">.env</code>.
             </p>
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* v3.1: connect with an access key from the UI */}
-      <AccessKeyCard
-        authStatus={authStatus}
-        onStatusChange={onRefreshAuth}
-        onCredentialsChanged={onCredentialsChanged || (() => {})}
-      />
+      {isAdmin && (
+        <>
+          {/* December 2026: separate sign-ins with server-enforced roles */}
+          <UsersCard currentUser={currentUser} />
 
-      {/* v3.2.1: read-only roles in other AWS accounts */}
-      <LinkedAccountsCard connectedAccountId={authStatus?.accountId} isDemoMode={!!authStatus?.isDemoMode} />
+          {/* v3.1: connect with an access key from the UI */}
+          <AccessKeyCard
+            authStatus={authStatus}
+            onStatusChange={onRefreshAuth}
+            onCredentialsChanged={onCredentialsChanged || (() => {})}
+          />
+
+          {/* v3.2.1: read-only roles in other AWS accounts */}
+          <LinkedAccountsCard connectedAccountId={authStatus?.accountId} isDemoMode={!!authStatus?.isDemoMode} />
+        </>
+      )}
 
       {/* v3.2.1: the app's own Cost Explorer API cost */}
       <ApiUsageCard />

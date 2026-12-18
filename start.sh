@@ -34,10 +34,13 @@ if [ ! -f ".env" ]; then
     node scripts/init-env.cjs
 fi
 
-# 4. Check for dependencies
-if [ ! -d "node_modules" ]; then
+# 4. Install dependencies if missing or changed by an update (December 2026)
+if ! node scripts/needs-install.cjs; then
     echo "[INFO] Installing required dependencies. Please wait..."
-    npm install
+    if ! npm install; then
+        echo "[ERROR] npm install failed. Check your internet connection and run: npm install"
+        exit 1
+    fi
 fi
 
 # 5. Check for production build

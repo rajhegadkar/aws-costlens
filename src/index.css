@@ -3,8 +3,48 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
   body {
     @apply bg-slate-50 text-slate-800 dark:bg-slate-900 dark:text-slate-100 font-sans;
+    overflow-x: hidden;
+  }
+
+  /* Visible keyboard focus everywhere (mouse and touch clicks do not show it) */
+  :focus-visible {
+    outline: 2px solid rgb(249 115 22 / 0.8);
+    outline-offset: 2px;
+  }
+
+  /* iOS Safari zooms the whole page when a field with text under 16px is focused, which throws
+     the layout off on phones. Fields keep their compact look on desktop. */
+  @media (max-width: 767px) and (pointer: coarse) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+
+  /* Tables and tab strips that scroll sideways: smooth momentum scrolling on touch devices and no
+     accidental browser back-swipe. */
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 

@@ -309,7 +309,7 @@ export const InvoiceReconciliationPage: React.FC<InvoiceReconciliationPageProps>
             </div>
             <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">{formatCurrency(ce.netTotal)}</div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
             {[
               ['Charges', ce.charges],
               ['Credits', ce.credits],

@@ -84,7 +84,8 @@ describe('Non-Destructive FileCache & Stale Fallback', () => {
 
 describe('Authentication & Session Security', () => {
   it('supports usernames containing special characters or colons via base64url encoding', () => {
-    const token = generateToken('org:admin@example.com');
+    // December 2026: a session must belong to an existing account or carry an explicit role
+    const token = generateToken('org:admin@example.com', 'viewer');
     const verified = verifyToken(token);
     expect(verified.valid).toBe(true);
     expect(verified.username).toBe('org:admin@example.com');

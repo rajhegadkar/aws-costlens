@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,6 +58,10 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// gzip/deflate for API JSON, CSV and the built JS/CSS (the charts bundle drops from ~420 kB to
+// ~120 kB). PDFs and images are skipped because they are already compressed.
+app.use(compression({ threshold: 1024 }));
+
 // v3.1: same-origin by default. Cross-origin access only for origins listed in CORS_ORIGIN.
 const allowedOrigins = (process.env.CORS_ORIGIN || '')
   .split(',')
@@ -76,6 +81,11 @@ app.get('/health', (_req: Request, res: Response) => {
 // All API traffic: rate limit -> auth -> routes. Mounted once, so every casing of /api goes
 // through the same chain (Express mount matching is case-insensitive; auth now runs inside it).
 const apiMount = express.Router({ caseSensitive: true });
+// Billing data and session tokens must never be stored by the browser cache or a proxy
+apiMount.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 apiMount.use(apiRateLimiter, authMiddleware, apiRouter);
 apiMount.use((req: Request, res: Response) => {
   res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.baseUrl}${req.path}` });
@@ -97,8 +107,22 @@ if (fs.existsSync(indexHtmlPath)) {
   app.use(['/server', '/dist-server'], (_req: Request, res: Response) => {
     res.status(404).end();
   });
-  app.use(express.static(staticDistPath, { index: false }));
+  app.use(
+    express.static(staticDistPath, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        // Vite gives built files a content hash, so they can be cached for a year; everything else
+        // (theme-init.js, index.html) is revalidated so an upgrade is picked up immediately.
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      }
+    })
+  );
   app.get('*', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(indexHtmlPath);
   });
 }

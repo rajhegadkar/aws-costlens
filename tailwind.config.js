@@ -1,3 +1,5 @@
+import animate from 'tailwindcss-animate';
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -35,6 +37,7 @@ export default {
       }
     },
   },
-  plugins: [],
+  // Provides the animate-in / fade-in / zoom-in-95 classes used by menus and dialogs
+  plugins: [animate],
 }
 

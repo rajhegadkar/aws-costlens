@@ -1,14 +1,14 @@
 # ☁️ AWS CostLens — Self-Hosted, 100% Read-Only AWS FinOps Platform
 
 [![CI & Read-Only Security Audit](https://github.com/rajhegadkar/aws-costlens/actions/workflows/ci.yml/badge.svg)](https://github.com/rajhegadkar/aws-costlens/actions)
-[![Release](https://img.shields.io/badge/Release-v3.2.6-orange.svg)](https://github.com/rajhegadkar/aws-costlens/releases/tag/v3.2.6)
+[![Release](https://img.shields.io/badge/Release-v3.2.7-orange.svg)](https://github.com/rajhegadkar/aws-costlens/releases/tag/v3.2.7)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Read-Only Safety](https://img.shields.io/badge/AWS%20API-100%25%20Read--Only%20Enforced-emerald.svg)](#critical-safety-architecture-100-read-only)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6.svg)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ed.svg)](#option-2-docker-docker-compose-recommended-for-servers)
-[![Tests Passing](https://img.shields.io/badge/Tests-113%20Passing-brightgreen.svg)](#development-verification-commands)
+[![Tests Passing](https://img.shields.io/badge/Tests-134%20Passing-brightgreen.svg)](#development-verification-commands)
 
 > **A local, privacy-first, 100% read-only AWS Cost Explorer & Cloud Inventory dashboard built for engineering teams, executives, and FinOps practitioners.**
 
@@ -19,7 +19,7 @@ Run it on **any Windows PC, Ubuntu/Linux server, macOS laptop, Docker container,
 ## 📌 Table of Contents
 
 - [💡 Why AWS CostLens?](#why-aws-costlens)
-- [🌟 What's New in Version 3.2.6 (incl. v3.2.5)](#whats-new-in-version-326-incl-v325)
+- [🌟 What's New in Version 3.2.7](#whats-new-in-version-327)
 - [✨ Key Features](#key-features)
 - [🛡️ Critical Safety Architecture — 100% Read-Only](#critical-safety-architecture-100-read-only)
 - [🚀 Self-Hosting & Quick Start](#self-hosting-quick-start)
@@ -34,6 +34,7 @@ Run it on **any Windows PC, Ubuntu/Linux server, macOS laptop, Docker container,
 - [📋 Recommended Read-Only AWS IAM Policy](#recommended-read-only-aws-iam-policy)
 - [🔑 Dashboard Login & Environment Variables](#dashboard-login-environment-variables)
 - [🌐 Local Wi-Fi & LAN Network Access](#local-wi-fi-lan-network-access)
+- [👥 User Accounts & Roles](#user-accounts-roles)
 - [🛠️ Development & Verification Commands](#development-verification-commands)
 - [📁 Project Structure](#project-structure)
 - [📄 License](#license)
@@ -54,23 +55,24 @@ Run it on **any Windows PC, Ubuntu/Linux server, macOS laptop, Docker container,
 
 ---
 
-## 🌟 What's New in Version 3.2.6 (incl. v3.2.5)
+## 🌟 What's New in Version 3.2.7
 
-Version 3.2.6 completes the **Production-Readiness & Live-Account Audit** (see [`docs/AUDIT-3.2.6.md`](docs/AUDIT-3.2.6.md) and [`CHANGELOG.md`](CHANGELOG.md)), resolving correctness, security, build, and deployment gaps on top of the v3.2.4/v3.2.5 FinOps engine:
+Version 3.2.7 completes the **December 2026 Full Audit, Multi-User RBAC & Responsive Mobile UI Release** (see [`docs/AUDIT-2026-12.md`](docs/AUDIT-2026-12.md) and [`CHANGELOG.md`](CHANGELOG.md)), building on the [v3.2.6 Production-Readiness Audit](docs/AUDIT-3.2.6.md):
 
-### 🆕 Highlights & Improvements
-- **Unallocated Spend in Executive Reports, CSV & PDF (v3.2.5)**: Executive Board Report UI, CSV export, and 4-page Executive Summary PDF now itemize **Unallocated / Needs Assignment** resources (direct spend, shared network, shared platform, % of bill, item count) so Departments + Unallocated always equal 100% of the official AWS bill.
-- **Race-Condition Free Month Switching (`useLatestRequest`)**: Switching billing months quickly across Overview and 10+ report pages no longer allows a delayed prior response to overwrite the active month's figures.
-- **Unified Cache Keys (`monthCacheKey`) & Closed-Month Safety (`periodTtl`)**: Cache keys normalize `"current"`, omitted months, and `YYYY-MM` to a single real month key — eliminating duplicate paid Cost Explorer queries, stale data after manual Refresh, and month-boundary rollover bugs. Closed months never reuse partial month-to-date cache entries written before the month ended.
-- **Exact Sub-Cent Rounding Across Days, Regions & Accounts**: Sub-cent charges (such as `$0.004/day` S3 API calls) are preserved in totals and cross-month 30-day windows, eliminating penny drift across Daily Costs, Regions, and Linked Accounts.
-- **Shared Formula-Safe CSV Encoder (`shared/csv.ts`)**: All server and browser CSV exports share one RFC-compliant encoder (`escapeCsvCell`) that quotes embedded commas/quotes, blocks spreadsheet formula injection (`=`, `+`, `-`, `@`), keeps negative credits/decreases numeric for spreadsheet formulas, and formats negative USD currency cleanly as `-$0.13`.
-- **Node.js 22 LTS & Auto-Rebuild Launchers**: Docker image, GitHub Actions CI, and `package.json` `engines` now run on Node 22 LTS. Cross-platform launchers (`start.ps1`, `start.bat`, `start.sh`) use `scripts/needs-build.cjs` to rebuild automatically whenever source files are newer than `dist/` or `dist-server/`.
-- **Strict Query Validation & Hardened Concurrency**:
-  - `?month=` parameter validated across every API route (malformed, repeated, or future months return HTTP `400`).
-  - Parallel Executive Summary PDF generation capped at 2 concurrent headless Chromium renders (`429 Retry-After` beyond cap).
-  - Reverse-proxy-aware private channel enforcement (`req.ip` instead of socket address under `TRUST_PROXY`) for in-app credential submission.
-  - Strict allowlist static mutation audit (`scripts/audit-mutations.ts`) scanning `.ts`, `.tsx`, `.js`, `.mjs`, and `.cjs` across `server`, `shared`, `scripts`, and `src`.
-- **Hardened CI & Zero Known Vulnerabilities**: CI runs read-only mutation audit, `npm audit --audit-level=high`, ESLint, TypeScript typecheck, 113 Vitest tests across 11 suites, production build, and Docker image build + `/health` smoke check.
+### 🆕 New Features & Enhancements (v3.2.7)
+- **Multi-User Accounts & Server-Enforced Roles ([`shared/roles.ts`](shared/roles.ts), [`server/security/userStore.ts`](server/security/userStore.ts))**: Administrators can add named user accounts in **Settings → Users & roles** (`Administrator`, `Finance & Accounting`, `DevOps & Cloud Arch`, `Executive Viewer`) with scrypt-hashed passwords stored in `data/users.json`. Roles are enforced server-side on every API endpoint (deny by default), role edits take effect immediately on live sessions, deleting/resetting an account signs it out everywhere, and users can change their own passwords from the header menu.
+- **Persistent Sessions Across Restarts ([`server/security/auth.ts`](server/security/auth.ts))**: Session token SHA-256 hashes persist in `data/sessions.json` so restarts do not log users out while logged-out tokens stay invalidated.
+- **Gzip Response Compression & Split Vendor Bundles**: Added `compression` middleware for API JSON, CSV, and static assets plus path-based Vite chunk splitting (`react-vendor` + `charts-vendor`) with zero chunk-size warnings.
+- **Upgraded Toolchain & Libraries**: Upgraded **Recharts 2 → 3.11.3** (with named series tooltips on Forecast charts), **ESLint 9 → 10.17**, `typescript-eslint` 8.76, `eslint-plugin-react-hooks` 7.1, and `tailwindcss-animate`.
+- **Department Rule Editor**: Editing a department now displays all existing allocation rules with **Add rule** and **Remove** actions (supporting `name_contains`, `name_prefix`, `tag`, and `resource_id`).
+- **Auto-Reinstall Launchers (`scripts/needs-install.cjs`)**: `start.ps1`, `start.bat`, and `start.sh` detect changes to `package.json` / `package-lock.json` and automatically reinstall dependencies alongside source-staleness rebuild checks (`scripts/needs-build.cjs`).
+- **Responsive Mobile/Tablet UI & Accessibility**: Sticky desktop sidebar / `<1024px` drawer with Escape & focus lock, no horizontal scrolling across all 275 audited viewport views (`320px` to `2560px`), CSP-safe dark-mode initialization before first paint (`public/theme-init.js`), `viewport-fit=cover` safe areas, larger touch targets, `pushState` browser Back/Forward navigation, and WCAG keyboard focus/ARIA labels.
+
+### 🐛 Critical Fixes Included in v3.2.7
+- **Live CloudTrail Activity Pagination**: Fixed `LookupEvents` failing on live AWS accounts due to requesting `60` events when AWS limits `MaxResults` to `50` — now paginates cleanly via `NextToken`.
+- **Department Edit Rule Data Loss Fixed**: Saving a department budget or description edit no longer overwrites/drops existing `allocationRules`.
+- **Blocked Storage & Mobile Login Fixes**: Added safe `localStorage` wrappers (`src/utils/storage.ts`) + in-memory token fallback so strict privacy browsers/Safari Private Mode never hit a blank screen; disabled auto-capitalization/autocorrect on login/credential fields (`Admin` on iOS/Android); prevented double-decoding `%` in route params (`500` → `404`/`400`); added `Cache-Control: no-store` on `/api/*`; isolated test env variables from local `.env`.
+- *(Retains all v3.2.6 improvements: Unallocated spend in Executive Reports/CSV/PDF, `useLatestRequest` race guard, unified `YYYY-MM` cache keys, closed-month `periodTtl` guard, shared formula-safe CSV encoder, strict `?month=` validation, 2-concurrent PDF limit, and Node.js 22 LTS.)*
 
 ---
 
@@ -370,7 +372,9 @@ Follow least-privilege best practices by attaching this **100% Read-Only IAM Pol
 | :--- | :--- | :--- | :--- |
 | **Username** | `admin` | `APP_ADMIN_USER` | Dashboard login username |
 | **Password** | *(randomly generated)* | `APP_ADMIN_PASSWORD` | Dashboard password (10+ characters required for `0.0.0.0` network access) |
-| **Session Lifetime** | `12` hours | `SESSION_HOURS` | Server-side opaque session token lifetime |
+| **Session Lifetime** | `12` hours | `SESSION_HOURS` | Server-side session lifetime (sessions survive a restart) |
+| **User accounts file** | `data/users.json` | `USERS_PATH` | Extra sign-ins with roles (managed in Settings → Users & roles) |
+| **Session file** | `data/sessions.json` | `SESSION_STORE_PATH` | Hashed session tokens, so a restart does not sign people out |
 | **Port** | `4000` | `PORT` | HTTP port for the web interface and REST API |
 | **Bind Host** | `127.0.0.1` | `HOST` | Loopback only by default; set `0.0.0.0` for LAN access |
 | **FX Rates** | Built-in | `FX_RATES`, `FX_RATES_AS_OF` | Custom exchange rates (e.g., `INR=86.50,EUR=0.92,GBP=0.79`) |
@@ -401,7 +405,24 @@ By default, AWS CostLens binds exclusively to `127.0.0.1` (loopback). To share a
    New-NetFirewallRule -DisplayName "AWS CostLens Port 4000" -Direction Inbound -LocalPort 4000 -Protocol TCP -Action Allow -Profile Private
    ```
 
-> **Note:** Role presets (`Administrator`, `Finance`, `DevOps`, `Executive`) adjust navigation layout only; every signed-in session authenticates with the single admin account.
+---
+
+## 👥 User Accounts & Roles
+
+The administrator from `.env` (`APP_ADMIN_USER` / `APP_ADMIN_PASSWORD`) always exists. Add everyone else in **Settings → Users & roles**, each with their own password (10+ characters) and one of four roles:
+
+| Role | Pages | Can change |
+| :--- | :--- | :--- |
+| **Administrator** | Everything | AWS connection, access keys, linked accounts, users, departments |
+| **Finance & Accounting** | Overview, Forecast, Bill & Reconciliation, Services, Drill-Down, Departments, Tags, Linked Accounts, Anomalies, Executive Report, Export, Glossary, Ask | Departments, budgets, allocation rules and resource assignments |
+| **DevOps & Cloud Arch** | Overview, Services, Regions, Daily Costs, Inventory, Activity, Deep Dives, Waste Hunter, Anomalies, Settings (view only), Ask | Nothing (read-only) |
+| **Executive Viewer** | Overview, Departments, Executive Report, Glossary, Ask | Nothing (read-only) |
+
+- Roles are **enforced by the server** on every API call (`shared/roles.ts`); hiding a menu item is not the protection. Any endpoint not listed for a role is administrator-only.
+- A role change applies to the person's open session immediately; deleting an account or resetting its password signs it out everywhere.
+- People change their own password from the account menu (the `.env` administrator changes it in `.env`).
+- Passwords are stored as scrypt hashes in `data/users.json`; sessions are stored as SHA-256 hashes of the tokens in `data/sessions.json` (a copy of either file cannot be used to sign in). Keep the `data/` folder private and back it up.
+- Administrators can preview another role's menu with **View as** in the header; that changes only the menu, never the server's checks.
 
 ---
 
@@ -423,7 +444,7 @@ npm run lint
 # Run runtime dependency audit
 npm run audit:deps
 
-# Run automated unit and integration tests (Vitest - 113 tests across 11 suites)
+# Run automated unit and integration tests (Vitest - 134 tests across 13 suites)
 npm test
 
 # Run AST/allowlist static AWS mutation safety audit
@@ -443,8 +464,11 @@ npm start
 ```text
 aws-costlens/
 ├── docs/                             # Audit reports & operational guides
-│   ├── AUDIT-3.2.6.md                # Production-readiness & live-account audit report
+│   ├── AUDIT-2026-12.md              # December 2026 full audit, RBAC & responsive UI report
+│   ├── AUDIT-3.2.6.md                # November 2026 production-readiness & live-account audit
 │   └── SOP_GUIDE.md                  # Standard Operating Procedure for deployment & security
+├── public/
+│   └── theme-init.js                 # CSP-safe pre-render dark mode initializer
 ├── server/                           # Express + TypeScript Backend
 │   ├── aws/
 │   │   ├── awsClients.ts             # Modular AWS SDK v3 client factory
@@ -465,32 +489,35 @@ aws-costlens/
 │   ├── reports/
 │   │   └── boardroomPdfService.ts    # Server-side headless Chromium PDF generation engine
 │   ├── routes/
-│   │   └── api.ts                    # REST API routes, ?month= validation & PDF concurrency cap
+│   │   └── api.ts                    # REST API routes, user CRUD, ?month= check & PDF limit
 │   ├── security/
-│   │   ├── auth.ts                   # Timing-safe authentication & opaque session store
+│   │   ├── auth.ts                   # Sign-in, persistent hashed sessions & per-role API checks
+│   │   ├── userStore.ts              # User accounts (scrypt password hashes) in data/users.json
 │   │   ├── awsGuard.ts               # Strict read-only allowlist guard & debounced usage meter
 │   │   └── rateLimiter.ts            # Sliding-window login, refresh & API rate limiters
 │   ├── fxRates.ts                    # Dynamic multi-currency exchange rates engine
 │   ├── http.ts                       # Typed HttpError & request helpers
 │   ├── version.ts                    # Backend version entrypoint
-│   └── index.ts                      # Express server entrypoint, CSP headers & graceful shutdown
+│   └── index.ts                      # Express server entrypoint, gzip compression & CSP headers
 ├── shared/
 │   ├── csv.ts                        # Shared formula-safe RFC CSV cell encoder
 │   ├── explanationDictionary.ts      # Plain-English AWS service & usage type guide
+│   ├── roles.ts                      # Shared RBAC page & server-enforced API rules
 │   ├── types.ts                      # Shared TypeScript definitions
-│   └── version.ts                    # Single source of truth version constant (3.2.6)
-├── src/                              # React 18 + Tailwind CSS + Recharts Frontend
-│   ├── api/client.ts                 # Authenticated API client with outage-safe session check
-│   ├── components/                   # Navbar, Sidebar, Settings cards, ExplainModal, etc.
+│   └── version.ts                    # Single source of truth version constant (3.2.7)
+├── src/                              # React 18 + Tailwind CSS + Recharts 3 Frontend
+│   ├── api/client.ts                 # Authenticated API client with storage-safe token fallback
+│   ├── components/                   # Navbar, Sidebar, UsersCard, ChangePasswordDialog, etc.
 │   ├── context/                      # CurrencyContext & RoleContext
 │   ├── pages/                        # 22 FinOps views (Overview, Department Bifurcation...)
-│   └── utils/                        # clipboard.ts, download.ts, useLatestRequest.ts
+│   └── utils/                        # clipboard.ts, download.ts, storage.ts, useModal.ts, ...
 ├── scripts/
 │   ├── audit-mutations.ts            # Static read-only allowlist verifier across all TS/JS sources
 │   ├── init-env.cjs                  # Random password environment file generator
 │   ├── needs-build.cjs               # Freshness checker comparing sources against build outputs
+│   ├── needs-install.cjs             # Dependency freshness checker comparing lockfile vs install
 │   └── qa/                           # Playwright UI sweep & click verification scripts
-├── tests/                            # 11 Vitest test suites (113 automated tests)
+├── tests/                            # 13 Vitest test suites (134 automated tests)
 ├── Dockerfile                        # Multi-stage Node 22 Alpine production container
 ├── docker-compose.yml                # Docker compose orchestration
 ├── start.ps1 / start.bat / start.sh  # Cross-platform one-touch launchers

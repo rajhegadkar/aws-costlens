@@ -22,20 +22,34 @@ import {
   DepartmentDefinition,
   WasteHunterReport,
   CostForecastReport,
-  AppCredentialSummary
+  AppCredentialSummary,
+  UserRole
 } from '../../shared/types.js';
 
 const API_BASE = '/api';
 
+// Browsers with storage blocked (Safari private mode, strict privacy settings, some embedded
+// webviews) throw on any localStorage access. Fall back to memory so sign-in still works for the tab.
+let memoryToken: string | null = null;
+
 export function getAuthToken(): string | null {
-  return localStorage.getItem('costlens_auth_token');
+  try {
+    return localStorage.getItem('costlens_auth_token') ?? memoryToken;
+  } catch {
+    return memoryToken;
+  }
 }
 
 export function setAuthToken(token: string | null) {
-  if (token) {
-    localStorage.setItem('costlens_auth_token', token);
-  } else {
-    localStorage.removeItem('costlens_auth_token');
+  memoryToken = token;
+  try {
+    if (token) {
+      localStorage.setItem('costlens_auth_token', token);
+    } else {
+      localStorage.removeItem('costlens_auth_token');
+    }
+  } catch {
+    // storage unavailable: the in-memory copy is used
   }
 }
 
@@ -80,7 +94,7 @@ async function apiError(res: Response, fallback: string): Promise<Error> {
 export async function loginUser(
   username: string,
   password: string
-): Promise<{ success: boolean; token?: string; user?: { username: string }; error?: string }> {
+): Promise<{ success: boolean; token?: string; user?: { username: string; role?: UserRole }; error?: string }> {
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -103,7 +117,7 @@ export async function loginUser(
   };
 }
 
-export async function verifyUserSession(): Promise<{ valid: boolean; username?: string }> {
+export async function verifyUserSession(): Promise<{ valid: boolean; username?: string; role?: UserRole }> {
   const token = getAuthToken();
   if (!token) return { valid: false };
 
@@ -124,9 +138,70 @@ export async function verifyUserSession(): Promise<{ valid: boolean; username?: 
 export async function logoutUser(): Promise<void> {
   try {
     await apiFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+  } catch {
+    // Offline or server stopped: still sign out locally (the token is forgotten below)
   } finally {
     setAuthToken(null);
   }
+}
+
+// ==========================================
+// ACCOUNTS & ROLES
+// ==========================================
+
+export interface AccountInfo {
+  username: string;
+  role: UserRole;
+  source: 'env' | 'file';
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export async function fetchMe(): Promise<AccountInfo & { canChangePassword: boolean }> {
+  const res = await apiFetch(`${API_BASE}/auth/me`);
+  if (!res.ok) throw await apiError(res, 'Failed to load your account');
+  return res.json();
+}
+
+export async function changeOwnPassword(currentPassword: string, newPassword: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/auth/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
+  if (!res.ok) throw await apiError(res, 'Failed to change the password');
+}
+
+export async function fetchUsers(): Promise<AccountInfo[]> {
+  const res = await apiFetch(`${API_BASE}/auth/users`);
+  if (!res.ok) throw await apiError(res, 'Failed to load users');
+  return (await res.json()).users;
+}
+
+export async function createUserApi(username: string, password: string, role: UserRole): Promise<AccountInfo[]> {
+  const res = await apiFetch(`${API_BASE}/auth/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password, role })
+  });
+  if (!res.ok) throw await apiError(res, 'Failed to add the user');
+  return (await res.json()).users;
+}
+
+export async function updateUserApi(username: string, changes: { role?: UserRole; password?: string }): Promise<AccountInfo[]> {
+  const res = await apiFetch(`${API_BASE}/auth/users/${encodeURIComponent(username)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes)
+  });
+  if (!res.ok) throw await apiError(res, 'Failed to update the user');
+  return (await res.json()).users;
+}
+
+export async function deleteUserApi(username: string): Promise<AccountInfo[]> {
+  const res = await apiFetch(`${API_BASE}/auth/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, 'Failed to delete the user');
+  return (await res.json()).users;
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {

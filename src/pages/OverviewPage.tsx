@@ -151,7 +151,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       )}
 
       {/* Main KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Current Month */}
         <MetricCard
           title={overview.isCurrentMonth === false ? `${overview.periodName || 'Month'} spend` : 'Spend this month so far'}

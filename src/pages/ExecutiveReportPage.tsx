@@ -177,13 +177,13 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
   return (
     <div className="space-y-6">
       {/* Top action bar (hidden on print) */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 print:hidden">
-        <div>
-          <div className="flex items-center space-x-2">
+      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 print:hidden">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="p-2 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400">
               <FileText className="w-6 h-6" />
             </div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white">
               Executive Board Report & Presentation
             </h1>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-600 text-white">
@@ -195,7 +195,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
           </p>
         </div>
 
-        <div className="flex items-center space-x-2 flex-wrap gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleDownloadExecutiveSummaryPdf}
             disabled={generatingPdf}
@@ -259,7 +259,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
             </div>
           </div>
 
-          <div className="text-left sm:text-right print:text-right space-y-1.5 shrink-0">
+          <div className="text-left sm:text-right print:text-right space-y-1.5 sm:max-w-[45%] print:max-w-none">
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-xs font-bold border border-emerald-200 dark:border-emerald-800">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>{Math.abs(bifurcation.balancingAdjustment || 0) < 0.05 ? 'Attributed costs match the Cost Explorer total' : `Includes ${formatCurrency(Math.abs(bifurcation.balancingAdjustment || 0))} balancing adjustment`}</span>
@@ -267,14 +267,14 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
             <div className="text-[11px] text-slate-400 dark:text-slate-500">
               Source: AWS Cost Explorer (USD){bifurcation.isDemoMode ? ' • DEMO DATA' : ''} • Remaining variance: <strong className="font-bold">{formatCurrency(bifurcation.reconciliationVariance || 0)}</strong>
             </div>
-            <div className="text-[9px] uppercase tracking-wider font-extrabold text-slate-400">
+            <div className="text-[10px] uppercase tracking-wider font-extrabold text-slate-400">
               Confidential • Internal Management Report
             </div>
           </div>
         </div>
 
         {/* Executive Summary Scorecards (Always 4-across in print) */}
-        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-3.5 print:gap-2.5">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 xl:grid-cols-4 print:grid-cols-4 gap-3.5 print:gap-2.5">
           <div className="p-4 print:p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               Cost Explorer Total
@@ -334,7 +334,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 print:overflow-visible">
-            <table className="w-full text-xs table-fixed">
+            <table className="w-full text-xs table-fixed min-w-[760px] print:min-w-0">
               <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="py-2.5 px-3 text-left w-[24%]">Department / Cost Center</th>
@@ -463,7 +463,7 @@ export const ExecutiveReportPage: React.FC<ExecutiveReportPageProps> = ({ select
               </h3>
             </div>
             <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 print:overflow-visible">
-              <table className="w-full text-xs table-fixed">
+              <table className="w-full text-xs table-fixed min-w-[760px] print:min-w-0">
                 <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th className="py-2 px-3 text-left w-[22%]">Network Component</th>

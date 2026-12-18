@@ -175,6 +175,8 @@ export const AccessKeyCard: React.FC<AccessKeyCardProps> = ({ authStatus, onStat
               maxLength={20}
               spellCheck={false}
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
               disabled={!channelOk || busy !== null}
               required
             />
@@ -191,13 +193,15 @@ export const AccessKeyCard: React.FC<AccessKeyCardProps> = ({ authStatus, onStat
                 maxLength={40}
                 spellCheck={false}
                 autoComplete="new-password"
+                autoCapitalize="none"
+                autoCorrect="off"
                 disabled={!channelOk || busy !== null}
                 required
               />
               <button
                 type="button"
                 onClick={() => setShowSecret(v => !v)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-1 top-1/2 -translate-y-1/2 p-2 rounded-lg text-slate-400 hover:text-slate-600"
                 aria-label={showSecret ? 'Hide secret' : 'Show secret'}
               >
                 {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -216,6 +220,8 @@ export const AccessKeyCard: React.FC<AccessKeyCardProps> = ({ authStatus, onStat
               placeholder={needsToken ? 'Paste the session token' : 'Only for temporary keys'}
               spellCheck={false}
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
               disabled={!channelOk || busy !== null}
               required={needsToken}
             />

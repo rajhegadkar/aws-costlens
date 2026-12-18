@@ -122,7 +122,7 @@ export const ForecastPage: React.FC = () => {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Expected Month-End Total */}
         <div className="p-5 rounded-3xl bg-gradient-to-br from-indigo-600 to-purple-700 text-white shadow-lg shadow-indigo-500/20 space-y-2">
           <div className="flex items-center justify-between">
@@ -227,7 +227,7 @@ export const ForecastPage: React.FC = () => {
                 tickFormatter={(val) => `${activeConfig.symbol}${val}`}
               />
               <Tooltip
-                formatter={(value: any) => [`${activeConfig.symbol}${Number(value).toFixed(2)}`, '']}
+                formatter={(value: any, name: any) => [`${activeConfig.symbol}${Number(value).toFixed(2)}`, String(name ?? '')]}
                 contentStyle={{
                   backgroundColor: '#1e293b',
                   borderRadius: '12px',
@@ -310,7 +310,7 @@ export const ForecastPage: React.FC = () => {
               <button
                 onClick={() => setAdditionalServersScenario(Math.max(0, additionalServersScenario - 1))}
                 aria-label="Decrease additional servers count"
-                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
+                className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
               >
                 -
               </button>
@@ -320,7 +320,7 @@ export const ForecastPage: React.FC = () => {
               <button
                 onClick={() => setAdditionalServersScenario(Math.min(5, additionalServersScenario + 1))}
                 aria-label="Increase additional servers count"
-                className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
+                className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-sm"
               >
                 +
               </button>
